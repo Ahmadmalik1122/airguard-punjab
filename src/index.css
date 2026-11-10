@@ -1,0 +1,344 @@
+@import "tailwindcss";
+
+@custom-variant dark (&:where(.dark, .dark *));
+
+/* ------------------------------------------------------------------ */
+/* AirGuard Punjab design system — navy + light-blue premium identity  */
+/* Semantic tokens are mapped to CSS variables so every page inherits  */
+/* the same palette, spacing and elevation in light and dark themes.   */
+/* ------------------------------------------------------------------ */
+
+@theme inline {
+  --color-bg: var(--ag-bg);
+  --color-surface: var(--ag-surface);
+  --color-surface2: var(--ag-surface2);
+  --color-border: var(--ag-border);
+  --color-border-strong: var(--ag-border-strong);
+  --color-ink: var(--ag-ink);
+  --color-muted: var(--ag-muted);
+  --color-faint: var(--ag-faint);
+  --color-brand: var(--ag-brand);
+  --color-brand-strong: var(--ag-brand-strong);
+  --color-brand-soft: var(--ag-brand-soft);
+  --color-forest: var(--ag-forest);
+  --color-navy: var(--ag-navy);
+  --color-accent: var(--ag-accent);
+
+  /* Severity scale — used semantically, always paired with text labels */
+  --color-good: var(--ag-good);
+  --color-moderate: var(--ag-moderate);
+  --color-usg: var(--ag-usg);
+  --color-unhealthy: var(--ag-unhealthy);
+  --color-vunhealthy: var(--ag-vunhealthy);
+  --color-hazardous: var(--ag-hazardous);
+
+  --font-sans: "Inter", ui-sans-serif, system-ui, -apple-system, "Segoe UI", sans-serif;
+  --font-display: "Plus Jakarta Sans", "Inter", ui-sans-serif, system-ui, sans-serif;
+
+  --shadow-card: 0 1px 2px rgb(16 43 80 / 0.04), 0 10px 30px -16px rgb(16 43 80 / 0.16);
+  --shadow-card-hover: 0 2px 4px rgb(16 43 80 / 0.05), 0 18px 42px -18px rgb(16 43 80 / 0.24);
+  --shadow-pop: 0 6px 16px -8px rgb(16 43 80 / 0.16), 0 24px 60px -24px rgb(16 43 80 / 0.28);
+  --shadow-sidebar: inset -1px 0 0 rgb(255 255 255 / 0.05);
+  --shadow-blue: 0 10px 24px -10px rgb(23 101 232 / 0.6);
+}
+
+:root {
+  --ag-bg: #f5f7ff;
+  --ag-surface: #ffffff;
+  --ag-surface2: #eef4ff;
+  --ag-border: #e2eaf8;
+  --ag-border-strong: #c8d7f1;
+  --ag-ink: #102b50;
+  --ag-muted: #5b6d8c;
+  --ag-faint: #7c8cab;
+  --ag-brand: #1765e8;
+  --ag-brand-strong: #0e4fc4;
+  --ag-brand-soft: rgb(23 101 232 / 0.09);
+  --ag-forest: #102b50;
+  --ag-navy: #102b50;
+  --ag-accent: #27b765;
+
+  --ag-good: #16a34a;
+  --ag-moderate: #d98a00;
+  --ag-usg: #ea580c;
+  --ag-unhealthy: #dc2626;
+  --ag-vunhealthy: #7c3aed;
+  --ag-hazardous: #9f1239;
+}
+
+.dark {
+  --ag-bg: #081426;
+  --ag-surface: #0f2038;
+  --ag-surface2: #16294a;
+  --ag-border: #1e3559;
+  --ag-border-strong: #2d4a75;
+  --ag-ink: #eaf1ff;
+  --ag-muted: #a7b8d4;
+  --ag-faint: #8296b8;
+  --ag-brand: #4d8dff;
+  --ag-brand-strong: #7caeff;
+  --ag-brand-soft: rgb(77 141 255 / 0.16);
+  --ag-forest: #0a1c34;
+  --ag-navy: #0a1c34;
+  --ag-accent: #34d399;
+
+  --ag-good: #4ade80;
+  --ag-moderate: #fbbf24;
+  --ag-usg: #fb923c;
+  --ag-unhealthy: #f87171;
+  --ag-vunhealthy: #c084fc;
+  --ag-hazardous: #fb7185;
+}
+
+/* ------------------------------------------------------------------ */
+
+@layer base {
+  html {
+    -webkit-font-smoothing: antialiased;
+    text-rendering: optimizeLegibility;
+  }
+
+  body {
+    @apply bg-bg text-ink font-sans;
+    background-image:
+      radial-gradient(1100px 520px at 78% -12%, rgb(23 101 232 / 0.07), transparent 60%),
+      radial-gradient(900px 460px at 8% 0%, rgb(39 183 101 / 0.05), transparent 55%);
+    background-attachment: fixed;
+  }
+
+  .dark body {
+    background-image:
+      radial-gradient(1100px 520px at 78% -12%, rgb(77 141 255 / 0.12), transparent 60%),
+      radial-gradient(900px 460px at 8% 0%, rgb(52 211 153 / 0.06), transparent 55%);
+  }
+
+  h1,
+  h2,
+  h3,
+  h4 {
+    @apply font-display tracking-tight;
+  }
+
+  :focus-visible {
+    outline: 2px solid var(--ag-brand);
+    outline-offset: 2px;
+    border-radius: 4px;
+  }
+
+  ::selection {
+    background: var(--ag-brand-soft);
+  }
+}
+
+@layer utilities {
+  .tnum {
+    font-variant-numeric: tabular-nums;
+  }
+
+  /* Navy sidebar surface used across breakpoints */
+  .ag-sidebar-surface {
+    background:
+      radial-gradient(520px 240px at 50% -8%, rgb(39 183 101 / 0.14), transparent 62%),
+      linear-gradient(180deg, #0c2649 0%, #0a1e3a 52%, #07172c 100%);
+  }
+
+  /* Soft environmental glow used behind hero cards */
+  .ag-hero-glow {
+    background:
+      radial-gradient(420px 220px at 0% 0%, rgb(23 101 232 / 0.1), transparent 65%),
+      radial-gradient(420px 240px at 100% 100%, rgb(39 183 101 / 0.09), transparent 60%);
+  }
+
+  .ag-grid-fade {
+    background-image:
+      linear-gradient(to right, rgb(16 43 80 / 0.045) 1px, transparent 1px),
+      linear-gradient(to bottom, rgb(16 43 80 / 0.045) 1px, transparent 1px);
+    background-size: 28px 28px;
+    mask-image: linear-gradient(to bottom, black, transparent 88%);
+  }
+
+  .dark .ag-grid-fade {
+    background-image:
+      linear-gradient(to right, rgb(255 255 255 / 0.05) 1px, transparent 1px),
+      linear-gradient(to bottom, rgb(255 255 255 / 0.05) 1px, transparent 1px);
+  }
+
+  .ag-scroll-slim {
+    scrollbar-width: thin;
+  }
+}
+
+/* Keep the sidebar footer illustration from crowding short viewports. */
+@media (max-height: 720px) {
+  .ag-sidebar-illustration {
+    display: none;
+  }
+}
+
+/* Scrollbars — quiet and platform-consistent */
+* {
+  scrollbar-width: thin;
+  scrollbar-color: var(--ag-border-strong) transparent;
+}
+*::-webkit-scrollbar {
+  width: 8px;
+  height: 8px;
+}
+*::-webkit-scrollbar-thumb {
+  background: var(--ag-border-strong);
+  border-radius: 8px;
+}
+*::-webkit-scrollbar-track {
+  background: transparent;
+}
+
+/* Respect users who prefer reduced motion */
+@media (prefers-reduced-motion: reduce) {
+  *,
+  *::before,
+  *::after {
+    animation-duration: 0.01ms !important;
+    animation-iteration-count: 1 !important;
+    transition-duration: 0.01ms !important;
+    scroll-behavior: auto !important;
+  }
+}
+
+/* ------------------------------------------------------------------ */
+/* Leaflet — align the interactive map with the design system          */
+/* ------------------------------------------------------------------ */
+
+.leaflet-container {
+  font-family: var(--font-sans);
+  background: var(--ag-surface2);
+  z-index: 0;
+}
+
+.leaflet-popup-content-wrapper {
+  border-radius: 14px;
+  background: var(--ag-surface);
+  color: var(--ag-ink);
+  box-shadow: var(--shadow-pop);
+  border: 1px solid var(--ag-border);
+}
+
+.leaflet-popup-tip {
+  background: var(--ag-surface);
+  border: 1px solid var(--ag-border);
+}
+
+.leaflet-popup-content {
+  margin: 10px 14px;
+  font-size: 13px;
+  line-height: 1.5;
+}
+
+.leaflet-control-attribution {
+  background: rgb(255 255 255 / 0.78) !important;
+  color: var(--ag-faint);
+  font-size: 10px;
+}
+.dark .leaflet-control-attribution {
+  background: rgb(8 20 38 / 0.78) !important;
+}
+.leaflet-control-attribution a {
+  color: var(--ag-muted);
+}
+
+.leaflet-bar a {
+  background: var(--ag-surface) !important;
+  color: var(--ag-ink) !important;
+  border-bottom-color: var(--ag-border) !important;
+}
+
+/* Permanent division labels on the Punjab map */
+.leaflet-tooltip.ag-map-label {
+  background: var(--ag-surface);
+  color: var(--ag-ink);
+  border: 1px solid var(--ag-border);
+  border-radius: 8px;
+  box-shadow: 0 4px 14px -6px rgb(16 43 80 / 0.28);
+  padding: 2px 7px;
+  font-size: 11px;
+  line-height: 1.35;
+  white-space: nowrap;
+}
+.leaflet-tooltip-bottom.ag-map-label::before {
+  display: none;
+}
+.ag-map-label .ag-map-aqi {
+  font-variant-numeric: tabular-nums;
+  font-weight: 700;
+}
+.ag-map-label .ag-map-cat {
+  color: var(--ag-muted);
+  font-size: 10.5px;
+}
+
+/* OpenStreetMap has a single light style, so the tile pane is subtly inverted in dark mode.
+   The filter applies only to the tile pane — markers, labels and controls stay untouched. */
+.ag-tiles-invert .leaflet-tile-pane {
+  filter: invert(1) hue-rotate(180deg) brightness(0.9) contrast(0.9);
+}
+
+/* AirGuard AI floating assistant */
+@keyframes ag-assistant-pulse {
+  0% {
+    box-shadow: 0 0 0 0 rgb(23 101 232 / 0.45);
+  }
+  70% {
+    box-shadow: 0 0 0 14px rgb(23 101 232 / 0);
+  }
+  100% {
+    box-shadow: 0 0 0 0 rgb(23 101 232 / 0);
+  }
+}
+.ag-assistant-pulse {
+  animation: ag-assistant-pulse 2.8s ease-out infinite;
+}
+
+@keyframes ag-typing-bounce {
+  0%,
+  60%,
+  100% {
+    transform: translateY(0);
+    opacity: 0.35;
+  }
+  30% {
+    transform: translateY(-3px);
+    opacity: 1;
+  }
+}
+.ag-typing-dot {
+  animation: ag-typing-bounce 1.1s ease-in-out infinite;
+}
+
+@keyframes ag-float {
+  0%,
+  100% {
+    transform: translateY(0);
+  }
+  50% {
+    transform: translateY(-5px);
+  }
+}
+.ag-float {
+  animation: ag-float 6s ease-in-out infinite;
+}
+
+@keyframes ag-shimmer {
+  0% {
+    background-position: -200% 0;
+  }
+  100% {
+    background-position: 200% 0;
+  }
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .ag-assistant-pulse,
+  .ag-typing-dot,
+  .ag-float {
+    animation: none;
+  }
+}
