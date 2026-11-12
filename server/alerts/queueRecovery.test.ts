@@ -122,3 +122,60 @@ describe('queue crash recovery (F-06)', () => {
     db.close()
   })
 })
+
+describe('atomic queue claim (concurrent passes)', () => {
+  it('sends every queued row exactly once when two passes overlap', async () => {
+    const db = openAlertsDatabase(':memory:')
+    seedSubscriber(db)
+    const sent: string[] = []
+    let release!: () => void
+    const gate = new Promise<void>((resolve) => {
+      release = resolve
+    })
+    let started = 0
+    const provider: EmailProvider = {
+      async send(payload) {
+        sent.push(payload.idempotencyKey ?? 'missing-key')
+        started += 1
+        if (started >= 2) release()
+        await gate
+        return { messageId: `msg-${payload.idempotencyKey}` }
+      },
+    }
+    const service = createAlertsEmailService({
+      db,
+      config: makeAlertsConfig(),
+      provider,
+      now: () => TEST_NOW,
+      log: () => {},
+    })
+
+    for (const subject of ['First', 'Second']) {
+      service.enqueue({
+        subscriberId: 'sub-1',
+        notificationType: 'division_alert',
+        template: { subject, html: '<p>Test</p>', text: 'Test' },
+        to: { email: 'sub-1@example.com', name: 'Test User' },
+        fromName: 'AirGuard Punjab',
+      })
+    }
+
+    // Pass 1 claims the first row and blocks inside provider.send. Pass 2 then
+    // sees the second row (the first is already `sending`) and claims it. The
+    // stale snapshot in pass 1 must not let it claim/send row 2 a second time.
+    const first = service.processQueue({ limit: 5 })
+    await Promise.resolve()
+    const second = service.processQueue({ limit: 5 })
+    await Promise.all([first, second])
+
+    expect(started).toBe(2)
+    expect(sent).toHaveLength(2)
+    expect(new Set(sent).size).toBe(2)
+    expect(
+      db.get<{ n: number }>(
+        `SELECT COUNT(*) AS n FROM email_notifications WHERE status='accepted'`,
+      )?.n,
+    ).toBe(2)
+    db.close()
+  })
+})

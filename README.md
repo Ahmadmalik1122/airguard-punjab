@@ -52,8 +52,40 @@ npm run dev:api   # backend only
 npm run build     # type-check + production build (dist/)
 npm start         # serve dist/ and the API from one Node process (build first)
 npm run preview   # Vite preview of dist/ (API must be running separately)
-npm test          # vitest (166 tests across 23 files)
+npm test          # vitest (181 tests across 24 files)
 ```
+
+### Documentation map
+
+| Document | Contents |
+| --- | --- |
+| [`docs/ARCHITECTURE.md`](docs/ARCHITECTURE.md) | System shape, modules, data flows, trust boundaries |
+| [`docs/API.md`](docs/API.md) | Assistant, health, public alert and admin endpoints |
+| [`docs/DATABASE.md`](docs/DATABASE.md) | SQLite schema, relationships, retention, backups |
+| [`docs/EMAIL-CONFIGURATION.md`](docs/EMAIL-CONFIGURATION.md) | Brevo/Gmail setup, pause controls, delivery states, troubleshooting |
+| [`docs/TESTING.md`](docs/TESTING.md) | Test commands, suite layout, mocked email verification |
+| [`docs/ALERTS.md`](docs/ALERTS.md) | Deep alert-system design and security notes |
+| [`docs/PRODUCTION-DEPLOYMENT.md`](docs/PRODUCTION-DEPLOYMENT.md) | Railway/SQLite/OAuth/webhook launch runbook |
+| [`FINAL_PROJECT_AUDIT_REPORT.md`](FINAL_PROJECT_AUDIT_REPORT.md) | Final audit, cleanup, test evidence and handover |
+
+### Email alerts quick start
+
+Email alerts are optional. To run them locally without sending anything:
+
+```ini
+EMAIL_PROVIDER=brevo
+EMAIL_API_KEY=<your Brevo key>
+EMAIL_FROM_ADDRESS=<verified sender>
+APP_BASE_URL=http://localhost:5173
+EMAIL_VERIFICATION_TOKEN_SECRET=<32-byte hex>
+EMAIL_UNSUBSCRIBE_TOKEN_SECRET=<32-byte hex>
+ADMIN_TOKEN=<long random token>
+ALERT_EMAIL_SEND_PAUSED=1   # keep paused until delivery is approved
+```
+
+`ALERT_EMAIL_SEND_PAUSED=1` lets the monitor and queue run while sending nothing.
+See [`docs/EMAIL-CONFIGURATION.md`](docs/EMAIL-CONFIGURATION.md) before enabling
+delivery, registering the Brevo webhook or connecting Gmail verification.
 
 Production is not yet claimed. The prepared Railway/SQLite/OAuth/webhook plan
 and launch gates are documented in [`docs/PRODUCTION-DEPLOYMENT.md`](docs/PRODUCTION-DEPLOYMENT.md);
@@ -260,8 +292,8 @@ server/
 ├── config.ts          environment configuration
 ├── transportSecurity.ts HTTPS redirect/HSTS/proxy-hop trust
 ├── securityHeaders.ts CSP and browser hardening
-├── alerts/            subscription API, SQLite queue, monitor, Gmail OAuth, admin sessions
-└── testing/           deterministic live-shaped dataset fixture for tests
+└── alerts/            subscription API, SQLite queue, monitor, Gmail OAuth, admin sessions
+                       (offline fixtures in alerts/testing.ts)
 
 src/
 ├── components/

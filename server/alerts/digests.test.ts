@@ -446,4 +446,41 @@ describe('combined digest scenarios', () => {
     digestEngine.fanout([recovery])
     expect(notifyCount(db, 'sub-1', 'recovery')).toBe(1)
   })
+
+  it('Scenario I: a permanently failed digest is retried by the next fanout', async () => {
+    let fail = true
+    const provider: EmailProvider = {
+      send: async () => {
+        if (fail) {
+          throw new EmailProviderError('invalid-request', 'provider rejected the digest', {
+            retryable: false,
+          })
+        }
+        return { messageId: 'digest-recovered' }
+      },
+    }
+    const { db, emailService, digestEngine } = makeSystem(provider)
+    subscriber(db, { coverageType: 'all' })
+    const lahore = event(db, { divisionId: 'lahore', aqi: 185 })
+    digestEngine.fanout([lahore])
+
+    // Permanent failure: the digest row must be marked failed, not left pending.
+    await emailService.processQueue({ limit: 10 })
+    expect(notifyCount(db, 'sub-1', 'digest', 'failed')).toBe(1)
+    expect(
+      db.get<{ status: string }>(`SELECT status FROM digests WHERE subscriber_id='sub-1'`)?.status,
+    ).toBe('failed')
+
+    // The next monitoring cycle sees the same event again. It must not be
+    // blocked forever by the unique fingerprint of the failed digest.
+    fail = false
+    digestEngine.fanout([lahore])
+    expect(notifyCount(db, 'sub-1', 'digest', 'queued')).toBe(1)
+
+    await emailService.processQueue({ limit: 10 })
+    expect(notifyCount(db, 'sub-1', 'digest', 'accepted')).toBe(1)
+    expect(
+      db.get<{ status: string }>(`SELECT status FROM digests WHERE subscriber_id='sub-1'`)?.status,
+    ).toBe('sent')
+  })
 })

@@ -361,7 +361,7 @@ export function digestEmail(args: {
 <tr><td style="padding:0 28px 12px;">
   <p style="margin:0;font-size:14px;line-height:1.6;color:${TEXT};">General precautions: ${escapeHtml(adviceFor(worstAqi))}</p>
 </td></tr>`
-  const footer = `All Punjab coverage: you receive one combined digest per monitoring batch when multiple divisions are affected simultaneously.`
+  const footer = 'All Punjab coverage: you receive one combined digest per monitoring batch when multiple divisions are affected simultaneously.'
   const html = layout({
     title: 'Punjab air quality alert',
     preheader: `${count} division${count === 1 ? '' : 's'} affected — worst ${fmtAqi(worstAqi)} US AQI.`,
@@ -473,7 +473,6 @@ Hello ${subscriber.fullName},
 Your ${subscriber.coverageLabel} email alerts have been disabled. You will not receive further automated notifications from AirGuard Punjab.
 
 If this was a mistake, you can subscribe again from the Alerts page: ${ctx.appBaseUrl ? `${ctx.appBaseUrl}/alerts#subscribe` : ''}
-
 `
   return { subject: 'AirGuard Punjab — Subscription Updated', html, text }
 }

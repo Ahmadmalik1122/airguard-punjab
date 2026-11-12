@@ -178,7 +178,7 @@ export function SubscribeForm() {
         <button
           type="submit"
           disabled={status === 'submitting'}
-          className="inline-flex h-10 items-center gap-2 rounded-xl bg-brand px-4 text-[13px] font-semibold text-white shadow-[0_10px_22px_-12px_rgba(23,101,232,0.85)] transition-all hover:bg-brand-strong disabled:opacity-50"
+          className="inline-flex h-10 items-center gap-2 rounded-xl bg-brand px-4 text-[13px] font-semibold text-white shadow-[0_10px_22px_-12px_rgba(23,101,232,0.85)] transition-all hover:bg-brand-strong disabled:opacity-50 dark:text-[#07172c]"
         >
           {status === 'submitting' ? <Loader2 aria-hidden="true" className="size-4 animate-spin" /> : <ShieldCheck aria-hidden="true" className="size-4" />}
           {status === 'submitting' ? 'Submitting…' : 'Subscribe to Alerts'}

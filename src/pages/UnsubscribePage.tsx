@@ -79,7 +79,7 @@ export function UnsubscribePage() {
                 <button
                   type="button"
                   onClick={() => void run(token)}
-                  className="mt-1 inline-flex h-10 items-center gap-2 rounded-xl bg-unhealthy px-4 text-[13px] font-semibold text-white shadow-card transition-all hover:brightness-95"
+                  className="mt-1 inline-flex h-10 items-center gap-2 rounded-xl bg-unhealthy px-4 text-[13px] font-semibold text-white shadow-card transition-all hover:brightness-95 dark:text-[#07172c]"
                 >
                   Unsubscribe from all alerts
                 </button>

@@ -151,7 +151,7 @@ export function AppHeader({ onOpenMobileNav }: { onOpenMobileNav: () => void }) 
 
   return (
     <header className="sticky top-0 z-40 border-b border-border/80 bg-bg/85 backdrop-blur-xl">
-      <div className="flex min-h-[72px] flex-wrap items-center gap-x-4 gap-y-2 px-4 py-3 sm:px-6 lg:px-8">
+      <div className="mx-auto flex min-h-[72px] w-full max-w-[1500px] flex-wrap items-center gap-x-4 gap-y-2 px-4 py-3 sm:px-6 lg:px-8">
         <button
           type="button"
           onClick={onOpenMobileNav}

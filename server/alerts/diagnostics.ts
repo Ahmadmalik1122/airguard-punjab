@@ -4,6 +4,7 @@ import type { AlertsDatabase, DeliveryTestRow, DeliveryTestStatus, EmailStatus }
 import type { EmailProvider, ProviderHealth } from './providerBrevo'
 import { testEmail } from './templates'
 import type { GmailClient, GmailStatus } from './gmail'
+import { redactError } from './redact'
 
 /**
  * Admin delivery diagnostics:
@@ -77,6 +78,8 @@ export class DiagnosticsError extends Error {
 // reused inside this window, preventing double-click and concurrent-request
 // duplicates.
 const TEST_COOLDOWN_MS = 5 * 60_000
+/** A failed provider call may be retried after this shorter cooldown. */
+const TEST_FAILURE_COOLDOWN_MS = 30_000
 const GMAIL_PENDING_MS = 2 * 60_000
 
 function eventKey(provider: string, event: Record<string, unknown>): string {
@@ -153,6 +156,9 @@ export function createDiagnostics(options: {
       eventAt,
       row.id,
     )
+    if (result.changes > 0 && status === 'delivered') {
+      log(`[alerts] delivery confirmed by provider webhook for email ${row.id}`)
+    }
     return result.changes
   }
 
@@ -169,7 +175,7 @@ export function createDiagnostics(options: {
       return { found: result.found, location: result.location, unavailable: false }
     } catch (error) {
       log(
-        `[alerts] gmail verification failed: ${error instanceof Error ? error.message : 'unknown'}`,
+        `[alerts] gmail verification failed: ${redactError(error)}`,
       )
       return { found: false, location: null, unavailable: true }
     }
@@ -212,6 +218,17 @@ export function createDiagnostics(options: {
         )
       }
 
+      // Explicit, default-off opt-in. The global queue pause does not cover the
+      // admin test path (unpausing just to test would release real mail), so
+      // this separate gate is what prevents an accidental live send.
+      if (!config.testSendEnabled) {
+        throw new DiagnosticsError(
+          'test-send-disabled',
+          'Test email sending is disabled. Set ALERT_TEST_SEND_ENABLED=1 in the server environment to enable the admin test action.',
+          403,
+        )
+      }
+
       // F-05: the admin API cannot mail an arbitrary address. Only the single
       // recipient explicitly approved in ALERT_TEST_RECIPIENT is allowed.
       const approvedRecipient = config.testRecipient.trim().toLowerCase()
@@ -239,13 +256,24 @@ export function createDiagnostics(options: {
       // spam, unavailable or not-found.
       const previous = db.get<DeliveryTestRow>(
         `SELECT * FROM delivery_tests
-         WHERE recipient=? AND created_at >= ?
+         WHERE recipient=? AND created_at >= ? AND status != 'api_failed'
          ORDER BY created_at DESC LIMIT 1`,
         recipient,
         now() - TEST_COOLDOWN_MS,
       )
       if (previous) {
         return { test: previous, reused: true, providerConfigured: true }
+      }
+      // A failed provider call should be retryable, but not in a tight loop.
+      const recentFailure = db.get<DeliveryTestRow>(
+        `SELECT * FROM delivery_tests
+         WHERE recipient=? AND status='api_failed' AND created_at >= ?
+         ORDER BY created_at DESC LIMIT 1`,
+        recipient,
+        now() - TEST_FAILURE_COOLDOWN_MS,
+      )
+      if (recentFailure) {
+        return { test: recentFailure, reused: true, providerConfigured: true }
       }
 
       const identifier = `AG-${now().toString(36).toUpperCase()}-${randomBytes(4).toString('hex').toUpperCase()}`
@@ -292,7 +320,7 @@ export function createDiagnostics(options: {
         if (!test) throw new Error('test record disappeared')
         return { test, reused: false, providerConfigured: true }
       } catch (error) {
-        const message = (error instanceof Error ? error.message : 'unknown provider error').slice(0, 400)
+        const message = redactError(error, 400)
         db.run(
           `UPDATE delivery_tests SET status='api_failed', error_message=? WHERE id=?`,
           message,
@@ -466,11 +494,15 @@ export function createDiagnostics(options: {
 
           const updated = updateEmailStatusByMessageId(messageId, status, eventAt)
           if (status === 'delivered') {
+            // Stored test message ids keep Brevo's angle brackets; the webhook
+            // value is normalized. Match both forms (and the raw event value).
             db.run(
               `UPDATE delivery_tests
                SET status=CASE WHEN status IN ('gmail_inbox','gmail_spam') THEN status ELSE 'delivered' END
-               WHERE provider_message_id=?`,
+               WHERE provider_message_id IN (?, ?, ?)`,
               messageId,
+              `<${messageId}>`,
+              String(event['message-id'] ?? event.messageId ?? ''),
             )
           }
           return { kind: 'processed', updated }

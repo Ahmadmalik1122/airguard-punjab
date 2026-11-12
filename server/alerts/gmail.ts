@@ -242,7 +242,7 @@ export function createGmailClient(options: {
   }
 
   /** Returns a valid access token, refreshing it when needed. */
-  async function accessToken(signal?: AbortSignal): Promise<string | null> {
+  async function accessToken(): Promise<string | null> {
     const row = getRow()
     if (!row) return null
 
@@ -263,7 +263,6 @@ export function createGmailClient(options: {
       })
       if (!token.access_token) return null
       updateAccessToken(token.access_token, now() + (token.expires_in ?? 3600) * 1000)
-      void signal
       return token.access_token
     } catch (error) {
       log(`[alerts] gmail token refresh failed: ${error instanceof Error ? error.message : 'unknown'}`)
@@ -272,7 +271,7 @@ export function createGmailClient(options: {
   }
 
   async function authorizedFetch(path: string, init: RequestInit = {}, signal?: AbortSignal): Promise<Response> {
-    const token = await accessToken(signal)
+    const token = await accessToken()
     if (!token) throw new Error('Gmail is not connected (no usable OAuth token).')
     const response = await doFetch(`${API_BASE}${path}`, {
       ...init,
@@ -294,14 +293,24 @@ export function createGmailClient(options: {
   return {
     status() {
       const row = getRow()
+      // `connected` must mean "a usable token is present", not merely "a row
+      // exists". Tokens encrypted under a different (or now missing) key cannot
+      // be decrypted, so the UI/admin would otherwise report a dead connection
+      // and Gmail verification would fail on every search.
+      const usableToken = row ? decrypt(row.refresh_token_enc, key) !== null : false
+      const connected = config.gmail.enabled && usableToken
       return {
         configured: config.gmail.enabled,
-        connected: Boolean(row),
+        connected,
         email: row?.email ?? null,
         scope: row?.scope ?? null,
         connectedAt: row?.connected_at ?? null,
         lastVerifiedAt: row?.last_verified_at ?? null,
-        error: config.gmail.enabled ? null : 'GMAIL_CLIENT_ID / GMAIL_CLIENT_SECRET are not configured.',
+        error: !config.gmail.enabled
+          ? 'GMAIL_CLIENT_ID / GMAIL_CLIENT_SECRET are not configured.'
+          : row && !usableToken
+            ? 'The stored Gmail credential cannot be decrypted. Set GMAIL_TOKEN_ENCRYPTION_KEY and reconnect Gmail.'
+            : null,
       }
     },
 

@@ -58,7 +58,7 @@ export function AqiTrendChart({
   return (
     <div style={{ height }} role="img" aria-label={ariaLabel}>
       <ResponsiveContainer width="100%" height="100%">
-        <AreaChart data={data} margin={{ top: 8, right: 10, bottom: 0, left: -16 }}>
+        <AreaChart data={data} margin={{ top: 8, right: 10, bottom: 0, left: -12 }}>
           <defs>
             <linearGradient id={colorId} x1="0" y1="0" x2="0" y2="1">
               <stop offset="0%" stopColor={stroke} stopOpacity={forecast ? 0.24 : 0.3} />

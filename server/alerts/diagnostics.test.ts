@@ -621,3 +621,130 @@ describe('admin diagnostics endpoints', () => {
     )
   })
 })
+
+describe('test-email safety gate and provider error handling', () => {
+  it('refuses the admin test action unless ALERT_TEST_SEND_ENABLED is on', async () => {
+    clock = TEST_NOW
+    const db = openAlertsDatabase(':memory:')
+    seedSubscriber(db)
+    let sends = 0
+    const provider: EmailProvider = {
+      async send() {
+        sends += 1
+        return { messageId: 'must-not-send' }
+      },
+    }
+    const runtime = createAlertsRuntime({
+      config: makeAlertsConfig({
+        provider: 'brevo',
+        emailApiKey: 'test-key',
+        testRecipient: 'inbox@example.com',
+        testSendEnabled: false,
+      }),
+      inject: { db, provider },
+    })
+
+    await expect(runtime.diagnostics.sendTestEmail()).rejects.toMatchObject({
+      code: 'test-send-disabled',
+      status: 403,
+    })
+    expect(sends).toBe(0)
+    db.close()
+  })
+
+  it('redacts recipient addresses from stored provider errors', async () => {
+    clock = TEST_NOW
+    const db = openAlertsDatabase(':memory:')
+    seedSubscriber(db)
+    const provider: EmailProvider = {
+      async send() {
+        throw new Error('550 mailbox inbox@example.com rejected by provider')
+      },
+    }
+    const runtime = createAlertsRuntime({
+      config: makeAlertsConfig({
+        provider: 'brevo',
+        emailApiKey: 'test-key',
+        testRecipient: 'inbox@example.com',
+      }),
+      inject: { db, provider },
+    })
+
+    const result = await runtime.diagnostics.sendTestEmail()
+    expect(result.test.status).toBe('api_failed')
+    expect(result.test.error_message).toContain('[redacted-email]')
+    expect(result.test.error_message).not.toContain('inbox@example.com')
+    db.close()
+  })
+
+  it('retries an api_failed test after the short failure cooldown', async () => {
+    clock = TEST_NOW
+    const db = openAlertsDatabase(':memory:')
+    seedSubscriber(db)
+    let sends = 0
+    const provider: EmailProvider = {
+      async send() {
+        sends += 1
+        if (sends === 1) throw new Error('temporary provider outage')
+        return { messageId: 'second-attempt' }
+      },
+    }
+    const runtime = createAlertsRuntime({
+      config: makeAlertsConfig({
+        provider: 'brevo',
+        emailApiKey: 'test-key',
+        testRecipient: 'inbox@example.com',
+      }),
+      inject: { db, provider },
+    })
+
+    const failed = await runtime.diagnostics.sendTestEmail()
+    expect(failed.test.status).toBe('api_failed')
+
+    // Inside the 30 s failure cooldown the failed record is reused.
+    const tooSoon = await runtime.diagnostics.sendTestEmail()
+    expect(tooSoon.reused).toBe(true)
+    expect(sends).toBe(1)
+
+    // After the cooldown a fresh test is allowed and can succeed. Diagnostics
+    // uses the wall clock, so age the failed row instead of waiting.
+    db.run(
+      `UPDATE delivery_tests SET created_at=? WHERE id=?`,
+      Date.now() - 31_000,
+      failed.test.id,
+    )
+    const retried = await runtime.diagnostics.sendTestEmail()
+    expect(retried.reused).toBe(false)
+    expect(retried.test.status).toBe('accepted')
+    expect(retried.test.provider_message_id).toBe('second-attempt')
+    expect(sends).toBe(2)
+    db.close()
+  })
+
+  it('matches bracketed delivery-test message ids on a delivered webhook', () => {
+    clock = TEST_NOW
+    const db = openAlertsDatabase(':memory:')
+    db.run(
+      `INSERT INTO delivery_tests
+         (id, identifier, recipient, subject, provider_message_id, status, created_at, accepted_at)
+       VALUES ('dt-bracket','AG-BRACKET','inbox@example.com','Test','<abc@msgid>','accepted',?,?)`,
+      TEST_NOW,
+      TEST_NOW,
+    )
+    const runtime = createAlertsRuntime({
+      config: makeAlertsConfig({ provider: 'brevo', emailApiKey: 'test-key' }),
+      inject: { db, provider: null },
+    })
+
+    const result = runtime.diagnostics.handleBrevoWebhook({
+      event: 'delivered',
+      'message-id': '<abc@msgid>',
+      ts: Math.floor(TEST_NOW / 1000) + 60,
+    })
+    expect(result.processed).toBe(1)
+    expect(
+      db.get<{ status: string }>(`SELECT status FROM delivery_tests WHERE id='dt-bracket'`)?.status,
+    ).toBe('delivered')
+    db.close()
+  })
+})

@@ -149,7 +149,7 @@ export function createDigestEngine(options: {
   function previouslyDigestedEventIds(subscriberId: string): Set<string> {
     const seen = new Set<string>()
     const rows = db.all<{ included_event_ids: string }>(
-      `SELECT included_event_ids FROM digests WHERE subscriber_id = ?`,
+      `SELECT included_event_ids FROM digests WHERE subscriber_id = ? AND status != 'failed'`,
       subscriberId,
     )
     for (const row of rows) {
@@ -245,17 +245,35 @@ export function createDigestEngine(options: {
               .join('|'),
           )
           const digestId = randomUUID()
-          const inserted = db.run(
-            `INSERT OR IGNORE INTO digests (id, subscriber_id, digest_fingerprint, included_event_ids, status, created_at)
-             VALUES (?,?,?,?, 'pending', ?)`,
-            digestId,
+          const existing = db.get<{ id: string; status: string }>(
+            `SELECT id, status FROM digests WHERE subscriber_id=? AND digest_fingerprint=?`,
             subscriber.id,
             fingerprint,
-            JSON.stringify(digestEvents.map((e) => e.id)),
-            now(),
           )
-          if (inserted.changes === 0) {
-            skipped += 1 // identical digest already delivered to this subscriber
+          let shouldEnqueue = false
+          if (!existing) {
+            const inserted = db.run(
+              `INSERT INTO digests (id, subscriber_id, digest_fingerprint, included_event_ids, status, created_at)
+               VALUES (?,?,?,?, 'pending', ?)`,
+              digestId,
+              subscriber.id,
+              fingerprint,
+              JSON.stringify(digestEvents.map((e) => e.id)),
+              now(),
+            )
+            shouldEnqueue = inserted.changes > 0
+          } else if (existing.status === 'failed') {
+            // Recovery: the same event set failed permanently earlier. Reset
+            // that digest and enqueue it again instead of letting the unique
+            // fingerprint block these events forever.
+            db.run(
+              `UPDATE digests SET status='pending', sent_at=NULL WHERE id=?`,
+              existing.id,
+            )
+            shouldEnqueue = true
+          }
+          if (!shouldEnqueue) {
+            skipped += 1 // identical digest already delivered or already in flight
           } else {
             emailService.enqueue({
               subscriberId: subscriber.id,
@@ -270,7 +288,7 @@ export function createDigestEngine(options: {
               }),
               to,
               fromName: options.config.fromName,
-              digestId,
+              digestId: existing?.status === 'failed' ? existing.id : digestId,
             })
             digests += 1
           }

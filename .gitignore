@@ -19,6 +19,9 @@ coverage
 # Runtime data and private database snapshots
 # Root-only: do NOT ignore source folders such as src/data.
 /data/
+
+# Research corpus: kept outside the application repository
+research_dataset/
 *.db
 *.db-*
 *.sqlite

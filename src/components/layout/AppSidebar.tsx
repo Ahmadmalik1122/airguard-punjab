@@ -198,7 +198,7 @@ export function AppSidebar({
             onClick={onCloseMobile}
             aria-label="Close menu"
           />
-          <div className="absolute inset-y-0 left-0 w-[280px] shadow-pop">{body}</div>
+          <div className={cn('absolute inset-y-0 left-0 shadow-pop', OPEN_W)}>{body}</div>
         </div>
       )}
     </>

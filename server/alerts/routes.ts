@@ -137,8 +137,6 @@ export function registerAlertRoutes(app: { use: (p: string, r: Router) => void }
   // NOTE: limiters are in-process only. Deploy a single API replica, or add a
   // shared limiter/WAF in front of multiple replicas (see docs/ALERTS.md).
   const linkLimiter = createRateLimiter({ limit: 60, windowMs: 60_000 })
-  const readLimiter = createRateLimiter({ limit: 60, windowMs: 60_000 })
-  void readLimiter // reserved for future read-heavy endpoints
 
   const config: AlertsConfig = runtime.config
 

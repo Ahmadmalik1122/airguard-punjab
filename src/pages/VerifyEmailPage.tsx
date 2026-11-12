@@ -95,7 +95,7 @@ export function VerifyEmailPage() {
               {manageUrl ? (
                 <a
                   href={manageUrl}
-                  className="mt-1 inline-flex h-10 items-center gap-2 rounded-xl bg-brand px-4 text-[13px] font-semibold text-white shadow-card transition-colors hover:bg-brand-strong"
+                  className="mt-1 inline-flex h-10 items-center gap-2 rounded-xl bg-brand px-4 text-[13px] font-semibold text-white shadow-card transition-colors hover:bg-brand-strong dark:text-[#07172c]"
                 >
                   Manage subscription
                 </a>

@@ -75,6 +75,7 @@ export function makeAlertsConfig(overrides: Partial<AlertsConfig> = {}): AlertsC
     dbFile: ':memory:',
     schedulerDisabled: true,
     testRecipient: 'alerts@test.airguard',
+    testSendEnabled: true,
     brevoWebhookSecret: 'test-webhook-secret',
     gmail: {
       enabled: false,

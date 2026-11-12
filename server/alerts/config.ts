@@ -75,6 +75,11 @@ export interface AlertsConfig {
   schedulerDisabled: boolean
   /** Recipient for the admin "Send & Verify Test Email" action. Defaults to the sender. */
   testRecipient: string
+  /**
+   * Explicit opt-in for the admin test-email action. Defaults to false so an
+   * operator cannot mail a real mailbox merely by unpausing production.
+   */
+  testSendEnabled: boolean
   /** Shared secret Brevo must present on delivery webhooks. null disables the route. */
   brevoWebhookSecret: string | null
   /** Optional Gmail read-only verification integration. */
@@ -83,7 +88,7 @@ export interface AlertsConfig {
     clientId: string
     clientSecret: string
     redirectUri: string
-    /** Key used to encrypt OAuth tokens at rest. Derived from other secrets when absent. */
+    /** Key used to encrypt OAuth tokens at rest. Required before tokens can be stored. */
     encryptionKey: string
   }
 }
@@ -159,6 +164,7 @@ export function readAlertsConfig(env: NodeJS.ProcessEnv = process.env): AlertsCo
       env.ALERT_TEST_RECIPIENT?.trim() ||
       env.EMAIL_FROM_ADDRESS?.trim() ||
       'no-reply@airguard-punjab.local',
+    testSendEnabled: boolFromEnv(env.ALERT_TEST_SEND_ENABLED),
     brevoWebhookSecret: env.BREVO_WEBHOOK_SECRET?.trim() || null,
     gmail: {
       enabled: Boolean(env.GMAIL_CLIENT_ID?.trim() && env.GMAIL_CLIENT_SECRET?.trim()),

@@ -24,7 +24,7 @@ function Sparkline({
   width?: number
   height?: number
 }) {
-  if (values.length < 2) return <span className="inline-block h-[28px] w-[62px]" />
+  if (values.length < 2) return <span className="inline-block h-7 w-[62px] min-w-9 shrink" />
   const min = Math.min(...values)
   const max = Math.max(...values)
   const span = Math.max(max - min, max * 0.02, 0.001)
@@ -35,7 +35,12 @@ function Sparkline({
   })
   const id = `spark-${color.replace(/[^a-z0-9]/gi, '')}-${values.length}`
   return (
-    <svg width={width} height={height} aria-hidden="true" className="shrink-0">
+    <svg
+      viewBox={`0 0 ${width} ${height}`}
+      preserveAspectRatio="none"
+      aria-hidden="true"
+      className="h-7 w-[62px] min-w-9 shrink"
+    >
       <defs>
         <linearGradient id={id} x1="0" y1="0" x2="0" y2="1">
           <stop offset="0%" stopColor={color} stopOpacity="0.28" />
@@ -90,7 +95,7 @@ export function PollutantMetricCard({ meta, value, spark, subAqi, ariaLabel }: P
       </div>
 
       <div className="mt-2.5 flex items-end justify-between gap-1.5">
-        <p className="text-[26px] font-bold leading-none tracking-tight tnum">
+        <p className="whitespace-nowrap text-[26px] font-bold leading-none tracking-tight tnum">
           {fmtNumber(value, value >= 10 ? 0 : 1)}
           <span className="ml-1 text-[10.5px] font-medium text-muted">{meta.unit}</span>
         </p>
@@ -103,10 +108,10 @@ export function PollutantMetricCard({ meta, value, spark, subAqi, ariaLabel }: P
           className="size-2 shrink-0 rounded-full"
           style={{ backgroundColor: cat.color }}
         />
-        <span className="whitespace-nowrap text-[11px] font-semibold" style={{ color: cat.color }}>
+        <span className="min-w-0 leading-tight text-[11px] font-semibold" style={{ color: cat.color }}>
           {cat.short}
         </span>
-        <span className="ml-auto whitespace-nowrap text-[10.5px] text-faint tnum">{sub} AQI</span>
+        <span className="ml-auto shrink-0 whitespace-nowrap text-[10.5px] text-faint tnum">{sub} AQI</span>
       </div>
     </div>
   )

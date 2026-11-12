@@ -43,7 +43,6 @@ export function SeverityDistribution({
             tick={{ fontSize: 11.5 }}
             tickLine={false}
             axisLine={{ stroke: 'var(--ag-border)' }}
-            interval={0}
           />
           <YAxis
             domain={[0, 168]}

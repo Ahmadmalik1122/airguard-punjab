@@ -20,8 +20,8 @@ export function AppShell({ unreadAlerts }: { unreadAlerts: number }) {
         <main className="mx-auto w-full max-w-[1500px] flex-1 px-4 py-5 pb-28 sm:px-6 sm:py-6 lg:px-8 lg:pb-10">
           <Outlet />
         </main>
-        <footer className="border-t border-border/70 px-4 py-5 sm:px-6 lg:px-8">
-          <div className="mx-auto flex w-full max-w-[1500px] flex-col gap-2 text-[11.5px] text-faint sm:flex-row sm:items-center sm:justify-between">
+        <footer className="border-t border-border/70">
+          <div className="mx-auto flex w-full max-w-[1500px] flex-col gap-2 px-4 py-5 text-[11.5px] text-faint sm:flex-row sm:items-center sm:justify-between sm:px-6 lg:px-8">
             <p>
               <span className="font-semibold text-ink">AirGuard Punjab</span>
               <span className="mx-1.5 text-border-strong">·</span>

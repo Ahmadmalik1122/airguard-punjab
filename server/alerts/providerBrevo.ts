@@ -10,6 +10,8 @@
  * exponential backoff but only for transient errors (429/5xx/network).
  */
 
+import { redactError } from './redact'
+
 export interface EmailPayload {
   to: { email: string; name: string }
   subject: string
@@ -87,7 +89,7 @@ export function createBrevoProvider(options: {
   timeoutMs?: number
   /** Injectable for tests. */
   fetchImpl?: typeof fetch
-  /** Cap per-minute request bursts; Brevo allows 10 requests/second. */
+  /** Optional logger for network failures (never receives credentials). */
   log?: (m: string) => void
 }): EmailProvider {
   const doFetch = options.fetchImpl ?? fetch
@@ -198,25 +200,19 @@ export function createBrevoProvider(options: {
         else signal.addEventListener('abort', () => controller.abort(), { once: true })
       }
 
-      let body: string
-      try {
-        body = JSON.stringify({
-          sender: { email: options.fromAddress, name: options.fromName },
-          to: [{ email: payload.to.email, name: payload.to.name }],
-          subject: payload.subject,
-          htmlContent: payload.html,
-          textContent: payload.text,
-          // Brevo echoes custom headers in Event Log / webhook payloads. This
-          // lets an operator reconcile a crash-recovered send; it is NOT a
-          // provider-enforced idempotency key.
-          ...(payload.idempotencyKey
-            ? { headers: { 'X-Mailin-custom': `airguard-notification:${payload.idempotencyKey}` } }
-            : {}),
-        })
-      } finally {
-        // timer is cleared after fetch completes below; setTimeout only aborts
-        // the request itself, so we must keep the reference alive until then.
-      }
+      const body = JSON.stringify({
+        sender: { email: options.fromAddress, name: options.fromName },
+        to: [{ email: payload.to.email, name: payload.to.name }],
+        subject: payload.subject,
+        htmlContent: payload.html,
+        textContent: payload.text,
+        // Brevo echoes custom headers in Event Log / webhook payloads. This
+        // lets an operator reconcile a crash-recovered send; it is NOT a
+        // provider-enforced idempotency key.
+        ...(payload.idempotencyKey
+          ? { headers: { 'X-Mailin-custom': `airguard-notification:${payload.idempotencyKey}` } }
+          : {}),
+      })
 
       try {
         const res = await doFetch(BREVO_URL, {
@@ -242,7 +238,7 @@ export function createBrevoProvider(options: {
           return { messageId: id }
         }
 
-        if (res.status === 401 || (res.status === 403)) {
+        if (res.status === 401 || res.status === 403) {
           throw new EmailProviderError('auth-failed', 'Brevo rejected the API key.', {
             status: res.status,
             retryable: false,
@@ -271,7 +267,7 @@ export function createBrevoProvider(options: {
         if (error instanceof Error && error.name === 'AbortError') {
           throw new EmailProviderError('transient', 'Brevo request timed out.', { retryable: true })
         }
-        log(`[alerts] brevo network error: ${error instanceof Error ? error.message : 'unknown'}`)
+        log(`[alerts] brevo network error: ${redactError(error)}`)
         throw new EmailProviderError('network', 'Could not reach Brevo.', { retryable: true })
       } finally {
         clearTimeout(timer)

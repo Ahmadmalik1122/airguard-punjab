@@ -12,7 +12,7 @@ export function NotFoundPage() {
         </p>
         <Link
           to="/"
-          className="mt-5 inline-flex rounded-lg bg-brand px-4 py-2 text-[13px] font-medium text-white hover:bg-brand-strong"
+          className="mt-5 inline-flex h-10 items-center rounded-xl bg-brand px-4 text-[13px] font-semibold text-white shadow-[0_10px_22px_-12px_rgba(23,101,232,0.85)] transition-colors hover:bg-brand-strong dark:text-[#07172c]"
         >
           Back to Overview
         </Link>

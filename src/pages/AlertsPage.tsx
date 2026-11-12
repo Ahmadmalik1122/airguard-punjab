@@ -85,7 +85,7 @@ function AlertCard({
               {meta.label}
             </span>
             {unread && (
-              <span className="rounded-full bg-brand px-2 py-0.5 text-[10.5px] font-semibold text-white">
+              <span className="rounded-full bg-brand px-2 py-0.5 text-[10.5px] font-semibold text-white dark:text-[#07172c]">
                 New
               </span>
             )}
@@ -279,8 +279,8 @@ export function AlertsPage() {
           value={tab}
           onChange={(v) => setTab(v as Tab)}
         />
-        <Chip tone="brand">
-          <BellRing aria-hidden="true" className="size-3" />
+        <Chip tone="brand" className="max-w-full whitespace-normal text-left">
+          <BellRing aria-hidden="true" className="size-3 shrink-0" />
           Alerts are computed locally from the live CAMS model dataset
         </Chip>
       </div>

@@ -111,8 +111,9 @@ try {
 let list = { webhooks: [] }
 if (listRes.ok) {
   list = await listRes.json()
-} else if (listRes.status === 404) {
+} else if (listRes.status === 404 || listRes.status === 400) {
   // Brevo represents an empty webhook collection as 404/document_not_found
+  // (older accounts) or 400/document_not_found (observed on current accounts)
   // instead of 200 with an empty array. This is the only non-2xx lookup result
   // that safely permits a create request.
   let emptyBody = null
@@ -122,7 +123,9 @@ if (listRes.ok) {
     emptyBody = null
   }
   if (emptyBody?.code !== 'document_not_found') {
-    fail('Brevo webhook lookup returned an unrecognized 404. No create request was attempted.')
+    fail(
+      `Brevo webhook lookup returned HTTP ${listRes.status} without document_not_found. No create request was attempted.`,
+    )
   }
 } else {
   fail(`Brevo webhook lookup failed (HTTP ${listRes.status}). No create request was attempted.`)

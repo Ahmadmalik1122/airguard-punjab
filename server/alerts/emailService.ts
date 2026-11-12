@@ -9,6 +9,7 @@ import {
   encryptPayload,
   isEncryptedPayload,
 } from './payloadCrypto'
+import { redactError } from './redact'
 
 /**
  * Persistent email notification queue.
@@ -258,14 +259,27 @@ export function createAlertsEmailService(options: {
             `UPDATE email_notifications SET status='failed', error_message='stored payload invalid' WHERE id=?`,
             row.id,
           )
+          // A digest whose only email can never be rendered must not block its
+          // events forever; mark it failed so a later fanout can retry them.
+          if (row.digest_id) {
+            db.run(`UPDATE digests SET status='failed' WHERE id=?`, row.digest_id)
+          }
           continue
         }
 
-        db.run(
-          `UPDATE email_notifications SET status='sending', attempted_at=? WHERE id=?`,
+        // Atomic claim: only the pass that flips the row out of
+        // queued/retry_scheduled may send it. A concurrent pass holds a stale
+        // candidate snapshot across `await provider.send`, so an unconditional
+        // UPDATE here would let two passes mail the same row.
+        const claim = db.run(
+          `UPDATE email_notifications
+           SET status='sending', attempted_at=?
+           WHERE id=? AND status IN ('queued','retry_scheduled') AND attempts < ?`,
           t,
           row.id,
+          config.monitor.maxAttempts,
         )
+        if (claim.changes === 0) continue
         try {
           const result = await provider.send({
             to: { email: payload.to.email, name: payload.to.name },
@@ -289,11 +303,17 @@ export function createAlertsEmailService(options: {
             db.run(`UPDATE digests SET status='sent', sent_at=? WHERE id=?`, now(), row.digest_id)
           }
           sent += 1
+          // Submission and delivery are different states: this line only
+          // records provider acceptance. `delivered` requires a verified Brevo
+          // webhook (or a Gmail verification match).
+          log(
+            `[alerts] email ${row.id} accepted by provider (submission only; delivery not yet confirmed)`,
+          )
         } catch (error) {
           const isProviderError = error instanceof EmailProviderError
           const canRetry =
             isProviderError && error.retryable && row.attempts + 1 < config.monitor.maxAttempts
-          const message = (error instanceof Error ? error.message : 'unknown error').slice(0, 300)
+          const message = redactError(error)
           const attempts = row.attempts + 1
           db.run(
             `UPDATE email_notifications
@@ -304,6 +324,11 @@ export function createAlertsEmailService(options: {
             message,
             row.id,
           )
+          if (!canRetry && row.digest_id) {
+            // Permanent failure: release the digest's events for a future
+            // fanout instead of leaving them blocked by a `pending` row.
+            db.run(`UPDATE digests SET status='failed' WHERE id=?`, row.digest_id)
+          }
           if (canRetry) {
             log(
               `[alerts] email ${row.id} attempt ${attempts} failed (retryable, backoff ${Math.round(

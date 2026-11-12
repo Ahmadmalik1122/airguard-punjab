@@ -106,6 +106,13 @@ describe('production config enforcement (F-11)', () => {
     } as NodeJS.ProcessEnv)
     expect(withoutKey.gmail.encryptionKey).toBe('')
   })
+
+  it('keeps the admin test-send gate off unless explicitly enabled', () => {
+    expect(readAlertsConfig({} as NodeJS.ProcessEnv).testSendEnabled).toBe(false)
+    expect(
+      readAlertsConfig({ ALERT_TEST_SEND_ENABLED: '1' } as NodeJS.ProcessEnv).testSendEnabled,
+    ).toBe(true)
+  })
 })
 
 describe('Gmail token encryption key (F-11)', () => {
@@ -199,6 +206,52 @@ describe('Gmail token encryption key (F-11)', () => {
     expect(row?.refresh_token_enc).not.toContain('refresh-token')
     expect(client.status().connected).toBe(true)
     expect(client.status().email).toBe('verify@example.com')
+    db.close()
+  })
+
+  it('reports disconnected when a stored token cannot be decrypted', async () => {
+    const db = openAlertsDatabase(':memory:')
+    const base = strongConfig({ emailSendPaused: true })
+    const fetchImpl = (async (input: RequestInfo | URL) => {
+      const url = typeof input === 'string' ? input : input instanceof URL ? input.toString() : String(input.url)
+      if (url.includes('oauth2.googleapis.com/token')) {
+        return new Response(
+          JSON.stringify({
+            refresh_token: 'refresh-token',
+            access_token: 'access-token',
+            expires_in: 3600,
+            scope: 'https://www.googleapis.com/auth/gmail.readonly',
+          }),
+          { status: 200, headers: { 'content-type': 'application/json' } },
+        )
+      }
+      return new Response(JSON.stringify({ emailAddress: 'verify@example.com' }), {
+        status: 200,
+        headers: { 'content-type': 'application/json' },
+      })
+    }) as typeof fetch
+
+    const writer = createGmailClient({ db, config: base, log: () => {}, fetchImpl })
+    await writer.completeOAuth({
+      code: 'auth-code',
+      state: makeState(base.unsubscribeSecret),
+    })
+    expect(writer.status().connected).toBe(true)
+
+    // A process started with a different (or missing) key cannot read the row.
+    // Reporting `connected` from row existence alone would be a false positive.
+    const reader = createGmailClient({
+      db,
+      config: strongConfig({
+        emailSendPaused: true,
+        gmail: { ...base.gmail, encryptionKey: 'a-different-encryption-key' },
+      }),
+      log: () => {},
+      fetchImpl,
+    })
+    const status = reader.status()
+    expect(status.connected).toBe(false)
+    expect(status.error).toMatch(/cannot be decrypted/)
     db.close()
   })
 

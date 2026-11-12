@@ -2,7 +2,6 @@ import { Link } from 'react-router-dom'
 import {
   BookOpen,
   CheckCircle2,
-  Clock3,
   Cpu,
   Database,
   FlaskConical,
@@ -10,7 +9,6 @@ import {
   Layers,
   MapPin,
   Radio,
-  Rocket,
   ShieldCheck,
   Target,
 } from 'lucide-react'
@@ -39,42 +37,6 @@ const OBJECTIVES = [
     icon: ShieldCheck,
     title: 'Data integrity',
     text: 'Label every figure as CAMS model output, never invent readings, and keep the API key off the client.',
-  },
-]
-
-const ROADMAP = [
-  {
-    phase: 'Now',
-    title: 'Live CAMS model layer',
-    status: 'done' as const,
-    items: [
-      'Ten divisions, hourly PM2.5 · PM10 · NO2 · O3 · SO2 · CO',
-      'US AQI + European AQI, with per-pollutant sub-indices',
-      '48-hour model forecast and 31-day history',
-      'AirGuard AI answers grounded in the live dataset',
-    ],
-  },
-  {
-    phase: 'Next',
-    title: 'Ground-station calibration',
-    status: 'planned' as const,
-    items: [
-      'Punjab EPA / OpenAQ station ingestion',
-      'Bias correction against reference monitors',
-      'Station-vs-grid confidence labels',
-      'Coverage beyond division headquarters',
-    ],
-  },
-  {
-    phase: 'Later',
-    title: 'In-house ML forecasting',
-    status: 'planned' as const,
-    items: [
-      'Gradient-boosted / sequence model per division',
-      'Weather, traffic and historical PM features',
-      'Published RMSE / MAE and back-test protocol',
-      'Real notification delivery (push / email)',
-    ],
   },
 ]
 
@@ -215,8 +177,7 @@ export function MethodologyPage() {
           </div>
           <p className="mt-3 rounded-xl border border-border bg-surface2/60 px-3.5 py-2.5 text-[11.5px] leading-relaxed text-muted">
             <span className="font-semibold text-ink">Ground-station status:</span> no physical monitor is
-            claimed or implied. Punjab EPA / OpenAQ station integration is planned and will be labelled
-            separately when it exists.
+            claimed or implied. No physical ground-monitor integration is currently available in this build.
           </p>
         </CardContent>
       </Card>
@@ -225,7 +186,7 @@ export function MethodologyPage() {
       <Card>
         <CardHeader
           title="Data sources & attribution"
-          description="What powers this build today, and what a production deployment should add."
+          description="What powers this build today."
           action={<Database aria-hidden="true" className="size-4 text-faint" />}
         />
         <CardContent>
@@ -246,24 +207,6 @@ export function MethodologyPage() {
                     Gridded PM2.5, PM10, NO₂, O₃, SO₂, CO, US AQI, and European AQI — hourly analysis and
                     forecast for each division HQ. Model output, not ground measurements.
                   </td>
-                </tr>
-                <tr>
-                  <td className="py-2.5 pr-4 font-medium">Punjab EPA &amp; CPCB ground monitors</td>
-                  <td className="py-2.5 pr-4"><Chip tone="warn">Planned</Chip></td>
-                  <td className="py-2.5 text-muted">
-                    Station-level observations for calibration and validation. None are assumed or claimed
-                    in this build.
-                  </td>
-                </tr>
-                <tr>
-                  <td className="py-2.5 pr-4 font-medium">OpenAQ</td>
-                  <td className="py-2.5 pr-4"><Chip tone="warn">Planned</Chip></td>
-                  <td className="py-2.5 text-muted">Aggregated open data, cross-validation of ground readings.</td>
-                </tr>
-                <tr>
-                  <td className="py-2.5 pr-4 font-medium">ICIMOD / satellite remote sensing</td>
-                  <td className="py-2.5 pr-4"><Chip tone="warn">Planned</Chip></td>
-                  <td className="py-2.5 text-muted">Aerosol context for regional smog episodes and gap-filling.</td>
                 </tr>
                 <tr>
                   <td className="py-2.5 pr-4 font-medium">Google Gemini (AirGuard AI)</td>
@@ -347,11 +290,11 @@ export function MethodologyPage() {
       <Card>
         <CardHeader
           title="Forecast methodology & model evaluation"
-          description="What the forecast is now, and what an in-house model would require."
+          description="How the current provider forecast is produced."
           action={<FlaskConical aria-hidden="true" className="size-4 text-faint" />}
         />
         <CardContent className="space-y-4">
-          <div className="grid gap-3 lg:grid-cols-3">
+          <div className="grid gap-3">
             <div className="rounded-xl border border-[color-mix(in_srgb,var(--ag-brand)_25%,transparent)] bg-brand-soft/60 p-4">
               <p className="flex items-center gap-2 text-[12.5px] font-bold">
                 <CheckCircle2 aria-hidden="true" className="size-4 text-brand" /> Now — provider forecast
@@ -362,24 +305,6 @@ export function MethodologyPage() {
                 provider-published confidence interval.
               </p>
             </div>
-            <div className="rounded-xl border border-border bg-surface2/50 p-4">
-              <p className="flex items-center gap-2 text-[12.5px] font-bold">
-                <Clock3 aria-hidden="true" className="size-4 text-moderate" /> Next — in-house model
-              </p>
-              <p className="mt-1.5 text-[12px] leading-relaxed text-muted">
-                Planned gradient-boosted / sequence model on weather, traffic, and historical PM, trained
-                and back-tested per division with published metrics.
-              </p>
-            </div>
-            <div className="rounded-xl border border-border bg-surface2/50 p-4">
-              <p className="flex items-center gap-2 text-[12.5px] font-bold">
-                <Rocket aria-hidden="true" className="size-4 text-faint" /> External forecasts
-              </p>
-              <p className="mt-1.5 text-[12px] leading-relaxed text-muted">
-                Official agency outlooks will be rendered with their own source label, never merged
-                silently with provider or in-house output.
-              </p>
-            </div>
           </div>
 
           <div className="rounded-xl border border-border p-4">
@@ -388,13 +313,12 @@ export function MethodologyPage() {
             </p>
             <p className="mt-1.5 text-[12px] text-muted">
               No in-house model has been trained or validated yet, so no skill metrics are claimed. The
-              slots below will be populated with real evaluation metrics the moment a model exists (and
-              will state its training window and test protocol).
+              indicators below remain empty because no evaluation has been performed.
             </p>
             <dl className="mt-3 grid grid-cols-1 gap-3 sm:grid-cols-3">
               {[
-                { k: 'RMSE (holdout)', v: '—', note: 'pending in-house model' },
-                { k: 'MAE (holdout)', v: '—', note: 'pending in-house model' },
+                { k: 'RMSE (holdout)', v: '—', note: 'not evaluated in this build' },
+                { k: 'MAE (holdout)', v: '—', note: 'not evaluated in this build' },
                 { k: 'Coverage of uncertainty band', v: '—', note: 'not a validated interval' },
               ].map((m) => (
                 <div key={m.k} className="rounded-xl bg-surface2/60 px-3.5 py-3">
@@ -405,47 +329,6 @@ export function MethodologyPage() {
               ))}
             </dl>
           </div>
-        </CardContent>
-      </Card>
-
-      {/* Roadmap */}
-      <Card>
-        <CardHeader
-          title="Roadmap — implemented vs planned"
-          description="Everything below is labelled by status so expectations stay honest."
-          action={<Rocket aria-hidden="true" className="size-4 text-brand" />}
-        />
-        <CardContent className="grid gap-3 lg:grid-cols-3">
-          {ROADMAP.map((phase) => (
-            <div
-              key={phase.phase}
-              className={`rounded-xl border p-4 ${
-                phase.status === 'done'
-                  ? 'border-[color-mix(in_srgb,var(--ag-good)_30%,transparent)] bg-[color-mix(in_srgb,var(--ag-good)_7%,transparent)]'
-                  : 'border-border bg-surface2/40'
-              }`}
-            >
-              <div className="flex items-center justify-between gap-2">
-                <span className="text-[10px] font-bold uppercase tracking-[0.14em] text-faint">{phase.phase}</span>
-                <Chip tone={phase.status === 'done' ? 'brand' : 'warn'}>
-                  {phase.status === 'done' ? 'Implemented' : 'Planned'}
-                </Chip>
-              </div>
-              <h3 className="mt-2 text-[13px] font-bold">{phase.title}</h3>
-              <ul className="mt-2 space-y-1.5">
-                {phase.items.map((item) => (
-                  <li key={item} className="flex gap-2 text-[11.5px] leading-relaxed text-muted">
-                    <span
-                      className="mt-1.5 size-1.5 shrink-0 rounded-full"
-                      style={{ backgroundColor: phase.status === 'done' ? 'var(--ag-good)' : 'var(--ag-moderate)' }}
-                      aria-hidden="true"
-                    />
-                    {item}
-                  </li>
-                ))}
-              </ul>
-            </div>
-          ))}
         </CardContent>
       </Card>
 
