@@ -16,7 +16,8 @@
     "backup:verify": "node scripts/verify-backup.mjs",
     "deploy:preflight": "node scripts/production-preflight.mjs",
     "webhook:register": "node scripts/register-brevo-webhook.mjs",
-    "build": "tsc --noEmit && vite build",
+    "build": "tsc --noEmit && vite build && npm run build:vercel-api",
+    "build:vercel-api": "node scripts/build-vercel-api.mjs",
     "preview": "vite preview",
     "test": "vitest run"
   },

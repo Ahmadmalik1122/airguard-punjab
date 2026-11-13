@@ -1,16 +1,21 @@
 import 'dotenv/config'
 import type { IncomingMessage, ServerResponse } from 'node:http'
-import { createApp } from '../server/app'
-import { assertSecureProductionConfig, readAlertsConfig } from '../server/alerts/config'
-import { createAlertsRuntime } from '../server/alerts/runtime'
-import { readConfig } from '../server/config'
+import { createApp } from './app'
+import { assertSecureProductionConfig, readAlertsConfig } from './alerts/config'
+import { createAlertsRuntime } from './alerts/runtime'
+import { readConfig } from './config'
 
 /**
- * Vercel Function adapter for the existing Express API.
+ * Vercel Function entry point for the existing Express API.
  *
- * The SPA is served by Vercel's CDN from dist/. All /api/* requests are
- * rewritten here with their original API path in the internal __path query
- * parameter. The scheduler remains disabled by deployment configuration.
+ * Vercel transpiles files in `api/` but does not bundle their local imports,
+ * so this module is bundled by `scripts/build-vercel-api.mjs` into a single
+ * self-contained `api/index.js`. The SPA itself is served by Vercel's CDN from
+ * `dist/`; every `/api/*` request is rewritten here with its original API path
+ * carried in the internal `__path` query parameter.
+ *
+ * The alert scheduler stays disabled by deployment configuration, so this
+ * process only ever answers HTTP requests.
  */
 
 const config = readConfig()
