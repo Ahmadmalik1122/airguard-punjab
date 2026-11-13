@@ -90,6 +90,18 @@ describe('production config enforcement (F-11)', () => {
     ).toThrow(/GMAIL_TOKEN_ENCRYPTION_KEY must be at least 32 characters/)
   })
 
+  it('reads Turso settings from the environment', () => {
+    const config = readAlertsConfig({
+      TURSO_DATABASE_URL: 'libsql://airguard-punjab-example.turso.io',
+      TURSO_AUTH_TOKEN: 'test-token',
+    } as NodeJS.ProcessEnv)
+    expect(config.turso).toEqual({
+      url: 'libsql://airguard-punjab-example.turso.io',
+      authToken: 'test-token',
+    })
+    expect(readAlertsConfig({} as NodeJS.ProcessEnv).turso).toBeNull()
+  })
+
   it('reads the Gmail key from the environment without synthesising one', () => {
     const env = {
       GMAIL_CLIENT_ID: 'id',

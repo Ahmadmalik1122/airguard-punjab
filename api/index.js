@@ -3434,6 +3434,11 @@ function readAlertsConfig(env = process.env) {
     retentionDays: intFromEnvServer(env.ALERT_RETENTION_DAYS, 90, 0, 3650),
     auditLogRetentionDays: intFromEnvServer(env.ALERT_AUDIT_RETENTION_DAYS, 365, 0, 3650),
     dbFile: env.ALERTS_DB_FILE?.trim() || "data/airguard-alerts.db",
+    turso: (() => {
+      const url = env.TURSO_DATABASE_URL?.trim() || "";
+      if (!url) return null;
+      return { url, authToken: env.TURSO_AUTH_TOKEN?.trim() || "" };
+    })(),
     monitor: {
       intervalMs: intFromEnvServer(env.ALERT_MONITOR_INTERVAL_MS, 15 * 6e4, 6e4, 24 * 60 * 6e4),
       staleMs: intFromEnvServer(env.ALERT_DATA_STALE_MS, 3 * 60 * 6e4, 20 * 6e4, 48 * 60 * 6e4),
@@ -3484,6 +3489,14 @@ function assertSecureProductionConfig(config2, env = process.env) {
   }
   if (!/^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(config2.testRecipient)) {
     problems.push("ALERT_TEST_RECIPIENT must be a valid email address");
+  }
+  if (config2.turso) {
+    if (!/^(libsql|https?):\/\//i.test(config2.turso.url)) {
+      problems.push("TURSO_DATABASE_URL must be a libsql:// or https:// URL");
+    }
+    if (!config2.turso.authToken.trim()) {
+      problems.push("TURSO_AUTH_TOKEN must be set when TURSO_DATABASE_URL is set");
+    }
   }
   if (problems.length > 0) {
     throw new Error(`Insecure production configuration:
@@ -3976,6 +3989,7 @@ function createAlertsEmailService(options) {
 // server/alerts/db.ts
 import { DatabaseSync } from "node:sqlite";
 import { chmodSync, existsSync as existsSync2, mkdirSync } from "node:fs";
+import { createRequire } from "node:module";
 import path2 from "node:path";
 var SCHEMA = `
 CREATE TABLE IF NOT EXISTS subscribers (
@@ -4126,13 +4140,13 @@ CREATE TABLE IF NOT EXISTS audit_log (
 );
 CREATE INDEX IF NOT EXISTS idx_audit_created ON audit_log (created_at DESC);
 `;
-function migrateEmailStatuses(raw, log) {
+function migrateEmailStatuses(raw, log, beginSql) {
   const row = raw.prepare(`SELECT sql FROM sqlite_master WHERE type='table' AND name='email_notifications'`).get();
   if (!row?.sql || row.sql.includes("retry_scheduled")) return;
   log("[alerts] migrating email_notifications to the extended delivery status model");
   raw.exec("PRAGMA foreign_keys = OFF;");
   try {
-    raw.exec("BEGIN IMMEDIATE;");
+    raw.exec(beginSql);
     raw.exec(`
       CREATE TABLE email_notifications_migrated (
         id TEXT PRIMARY KEY,
@@ -4184,23 +4198,150 @@ function ensureColumn(raw, table, column, ddl) {
   if (columns.some((c) => c.name === column)) return;
   raw.exec(`ALTER TABLE ${table} ADD COLUMN ${column} ${ddl}`);
 }
-function openAlertsDatabase(dbFile, log = () => {
-}) {
-  if (dbFile !== ":memory:") {
-    const dir = path2.dirname(dbFile);
-    mkdirSync(dir, { recursive: true });
+function loadLibsql() {
+  const require2 = createRequire(import.meta.url);
+  const mod = require2("libsql");
+  return typeof mod === "function" ? mod : mod.default;
+}
+function hostOf(url) {
+  try {
+    return new URL(url).host || "remote";
+  } catch {
+    return "remote";
   }
-  const raw = new DatabaseSync(dbFile);
-  raw.exec("PRAGMA journal_mode = WAL;");
-  raw.exec("PRAGMA foreign_keys = ON;");
-  raw.exec("PRAGMA busy_timeout = 5000;");
-  raw.exec("PRAGMA secure_delete = ON;");
+}
+function isTransportError(error) {
+  return error instanceof Error && error.message.startsWith("Hrana(");
+}
+function sleepSync(ms) {
+  Atomics.wait(new Int32Array(new SharedArrayBuffer(4)), 0, 0, ms);
+}
+function wrapDriver(raw, create, beginSql) {
+  let driver = raw;
+  let inTransaction = false;
+  const reset = () => {
+    try {
+      driver.close();
+    } catch {
+    }
+    driver = create();
+  };
+  const retryingRead = (op) => {
+    for (let attempt = 0; ; attempt += 1) {
+      try {
+        return op(driver);
+      } catch (error) {
+        if (inTransaction || attempt >= 2 || !isTransportError(error)) throw error;
+        sleepSync(200 * (attempt + 1));
+        reset();
+      }
+    }
+  };
+  return {
+    get raw() {
+      return driver;
+    },
+    close() {
+      driver.close();
+    },
+    get(sql, ...params) {
+      return retryingRead((db) => db.prepare(sql).get(...params));
+    },
+    all(sql, ...params) {
+      return retryingRead((db) => db.prepare(sql).all(...params));
+    },
+    run(sql, ...params) {
+      try {
+        const info = driver.prepare(sql).run(...params);
+        return { changes: Number(info.changes), lastInsertRowid: Number(info.lastInsertRowid) };
+      } catch (error) {
+        if (!inTransaction && isTransportError(error)) reset();
+        throw error;
+      }
+    },
+    transaction(fn) {
+      retryingRead((db) => db.exec(beginSql));
+      inTransaction = true;
+      try {
+        const result = fn();
+        driver.exec("COMMIT;");
+        return result;
+      } catch (error) {
+        try {
+          driver.exec("ROLLBACK;");
+        } catch (rollbackError) {
+          if (isTransportError(error) || isTransportError(rollbackError)) reset();
+        }
+        throw error;
+      } finally {
+        inTransaction = false;
+      }
+    }
+  };
+}
+function initializeSchema(raw, log, beginSql) {
   raw.exec(SCHEMA);
   ensureColumn(raw, "email_notifications", "next_attempt_at", "INTEGER");
   ensureColumn(raw, "email_notifications", "last_event_at", "INTEGER");
   ensureColumn(raw, "email_notifications", "duplicate_risk", "INTEGER NOT NULL DEFAULT 0");
-  migrateEmailStatuses(raw, log);
+  migrateEmailStatuses(raw, log, beginSql);
   raw.exec(SCHEMA);
+}
+function openTursoDatabase(url, authToken, log) {
+  if (!/^(libsql|https?):\/\//i.test(url)) {
+    throw new Error("TURSO_DATABASE_URL must start with libsql:// or https://");
+  }
+  if (!authToken) {
+    throw new Error("TURSO_AUTH_TOKEN must be set when TURSO_DATABASE_URL is set");
+  }
+  const Database = loadLibsql();
+  const create = () => {
+    const driver = new Database(url, { authToken });
+    for (const pragma of [
+      "PRAGMA journal_mode = WAL;",
+      "PRAGMA foreign_keys = ON;",
+      "PRAGMA busy_timeout = 5000;"
+    ]) {
+      try {
+        driver.exec(pragma);
+      } catch {
+      }
+    }
+    return driver;
+  };
+  let raw = create();
+  for (let attempt = 0; ; attempt += 1) {
+    try {
+      initializeSchema(raw, log, "BEGIN;");
+      break;
+    } catch (error) {
+      try {
+        raw.close();
+      } catch {
+      }
+      if (attempt >= 2 || !isTransportError(error)) throw error;
+      sleepSync(250 * (attempt + 1));
+      raw = create();
+    }
+  }
+  log(`[alerts] database ready (turso: ${hostOf(url)})`);
+  return wrapDriver(raw, create, "BEGIN;");
+}
+function openLocalDatabase(dbFile, log) {
+  if (dbFile !== ":memory:") {
+    const dir = path2.dirname(dbFile);
+    mkdirSync(dir, { recursive: true });
+  }
+  const create = () => {
+    const driver = new DatabaseSync(dbFile);
+    driver.exec("PRAGMA journal_mode = WAL;");
+    driver.exec("PRAGMA foreign_keys = ON;");
+    driver.exec("PRAGMA busy_timeout = 5000;");
+    driver.exec("PRAGMA secure_delete = ON;");
+    return driver;
+  };
+  const raw = create();
+  initializeSchema(raw, log, "BEGIN IMMEDIATE;");
   if (dbFile !== ":memory:") {
     for (const file of [dbFile, `${dbFile}-wal`, `${dbFile}-shm`]) {
       if (!existsSync2(file)) continue;
@@ -4211,36 +4352,18 @@ function openAlertsDatabase(dbFile, log = () => {
     }
   }
   log(`[alerts] database ready (${dbFile})`);
-  return {
-    raw,
-    close() {
-      raw.close();
-    },
-    get(sql, ...params) {
-      return raw.prepare(sql).get(...params);
-    },
-    all(sql, ...params) {
-      return raw.prepare(sql).all(...params);
-    },
-    run(sql, ...params) {
-      const info = raw.prepare(sql).run(...params);
-      return { changes: Number(info.changes), lastInsertRowid: Number(info.lastInsertRowid) };
-    },
-    transaction(fn) {
-      raw.exec("BEGIN IMMEDIATE;");
-      try {
-        const result = fn();
-        raw.exec("COMMIT;");
-        return result;
-      } catch (error) {
-        try {
-          raw.exec("ROLLBACK;");
-        } catch {
-        }
-        throw error;
-      }
-    }
-  };
+  return wrapDriver(raw, create, "BEGIN IMMEDIATE;");
+}
+function openAlertsDatabase(dbFile, log = () => {
+}, turso) {
+  const url = turso?.url?.trim() ?? "";
+  if (url) return openTursoDatabase(url, turso?.authToken?.trim() ?? "", log);
+  if (process.env.VERCEL === "1" || process.env.VERCEL_ENV) {
+    throw new Error(
+      "TURSO_DATABASE_URL must be set on Vercel: refusing to use ephemeral /tmp storage."
+    );
+  }
+  return openLocalDatabase(dbFile, log);
 }
 
 // server/alerts/monitor.ts
@@ -4796,7 +4919,7 @@ function createAlertsRuntime(options, log = () => {
 }) {
   const config2 = options.config;
   const inject = options.inject ?? {};
-  const db = inject.db ?? openAlertsDatabase(config2.dbFile, log);
+  const db = inject.db ?? openAlertsDatabase(config2.dbFile, log, config2.turso);
   const provider = inject.provider !== void 0 ? inject.provider : defaultProvider(config2, log);
   const schedulerState = { running: false, lastAttemptAt: null };
   const linkTokenCache = /* @__PURE__ */ new Map();

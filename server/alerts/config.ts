@@ -54,6 +54,12 @@ export interface AlertsConfig {
   auditLogRetentionDays: number
   /** SQLite database file. ':memory:' is used by tests. */
   dbFile: string
+  /**
+   * Remote Turso/libSQL connection. When set, it takes precedence over
+   * `dbFile` so alert data persists across serverless invocations.
+   * null = local file (development/tests only; production requires Turso).
+   */
+  turso: { url: string; authToken: string } | null
   monitor: {
     /** How often the scheduler runs. Data is hourly, so 15 min is plenty. */
     intervalMs: number
@@ -146,6 +152,11 @@ export function readAlertsConfig(env: NodeJS.ProcessEnv = process.env): AlertsCo
     retentionDays: intFromEnvServer(env.ALERT_RETENTION_DAYS, 90, 0, 3650),
     auditLogRetentionDays: intFromEnvServer(env.ALERT_AUDIT_RETENTION_DAYS, 365, 0, 3650),
     dbFile: env.ALERTS_DB_FILE?.trim() || 'data/airguard-alerts.db',
+    turso: (() => {
+      const url = env.TURSO_DATABASE_URL?.trim() || ''
+      if (!url) return null
+      return { url, authToken: env.TURSO_AUTH_TOKEN?.trim() || '' }
+    })(),
     monitor: {
       intervalMs: intFromEnvServer(env.ALERT_MONITOR_INTERVAL_MS, 15 * 60_000, 60_000, 24 * 60 * 60_000),
       staleMs: intFromEnvServer(env.ALERT_DATA_STALE_MS, 3 * 60 * 60_000, 20 * 60_000, 48 * 60 * 60_000),
@@ -216,6 +227,14 @@ export function assertSecureProductionConfig(
   }
   if (!/^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(config.testRecipient)) {
     problems.push('ALERT_TEST_RECIPIENT must be a valid email address')
+  }
+  if (config.turso) {
+    if (!/^(libsql|https?):\/\//i.test(config.turso.url)) {
+      problems.push('TURSO_DATABASE_URL must be a libsql:// or https:// URL')
+    }
+    if (!config.turso.authToken.trim()) {
+      problems.push('TURSO_AUTH_TOKEN must be set when TURSO_DATABASE_URL is set')
+    }
   }
 
   if (problems.length > 0) {

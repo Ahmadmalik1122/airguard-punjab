@@ -1,10 +1,19 @@
 import { DatabaseSync, type SQLInputValue } from 'node:sqlite'
 import { chmodSync, existsSync, mkdirSync } from 'node:fs'
+import { createRequire } from 'node:module'
 import path from 'node:path'
 
 /**
- * SQLite database for the AirGuard alert system, using Node's built-in
- * `node:sqlite` (no native dependencies).
+ * SQLite database for the AirGuard alert system.
+ *
+ * Storage is selected by configuration:
+ * - `TURSO_DATABASE_URL` set  → the official `libsql` client talks to the
+ *   remote Turso database (persistent across serverless invocations).
+ * - otherwise, outside production → the local SQLite file (or `:memory:` in
+ *   tests) via Node's built-in `node:sqlite`.
+ *
+ * Both drivers expose the same synchronous surface, so the alert subsystem's
+ * queries, subscriptions, queue logic and transactions are unchanged.
  *
  * Schema notes:
  * - Verification / unsubscribe tokens are stored ONLY as HMAC-SHA-256 hashes;
@@ -158,6 +167,31 @@ export type ProviderEventRow = {
   reason: string | null
   payload: string
   received_at: number
+}
+
+/**
+ * Minimal synchronous SQL surface shared by `node:sqlite` (local/tests) and
+ * the official `libsql` driver (remote Turso). Keeping this seam synchronous
+ * lets every existing query call site stay unchanged.
+ */
+interface SqlStatement {
+  get(...params: unknown[]): unknown
+  all(...params: unknown[]): unknown[]
+  run(...params: unknown[]): { changes: number | bigint; lastInsertRowid: number | bigint }
+}
+
+interface SqlDriver {
+  exec(sql: string): unknown
+  prepare(sql: string): SqlStatement
+  close(): void
+}
+
+/** Connection settings for a remote Turso/libSQL database. */
+export interface TursoDatabaseConfig {
+  /** `libsql://…` or `https://…` URL. Never contains the auth token. */
+  url: string
+  /** Database auth token. Read from the environment only and never logged. */
+  authToken?: string
 }
 
 const SCHEMA = `
@@ -315,7 +349,7 @@ CREATE INDEX IF NOT EXISTS idx_audit_created ON audit_log (created_at DESC);
  * status CHECK did not include the delivery webhook statuses. Existing rows are
  * copied verbatim — no data is deleted.
  */
-function migrateEmailStatuses(raw: DatabaseSync, log: (m: string) => void): void {
+function migrateEmailStatuses(raw: SqlDriver, log: (m: string) => void, beginSql: string): void {
   const row = raw
     .prepare(`SELECT sql FROM sqlite_master WHERE type='table' AND name='email_notifications'`)
     .get() as { sql?: string } | undefined
@@ -324,7 +358,7 @@ function migrateEmailStatuses(raw: DatabaseSync, log: (m: string) => void): void
   log('[alerts] migrating email_notifications to the extended delivery status model')
   raw.exec('PRAGMA foreign_keys = OFF;')
   try {
-    raw.exec('BEGIN IMMEDIATE;')
+    raw.exec(beginSql)
     raw.exec(`
       CREATE TABLE email_notifications_migrated (
         id TEXT PRIMARY KEY,
@@ -374,14 +408,14 @@ function migrateEmailStatuses(raw: DatabaseSync, log: (m: string) => void): void
 }
 
 /** Adds a column when an older database file does not have it yet. */
-function ensureColumn(raw: DatabaseSync, table: string, column: string, ddl: string): void {
+function ensureColumn(raw: SqlDriver, table: string, column: string, ddl: string): void {
   const columns = raw.prepare(`PRAGMA table_info(${table})`).all() as { name: string }[]
   if (columns.some((c) => c.name === column)) return
   raw.exec(`ALTER TABLE ${table} ADD COLUMN ${column} ${ddl}`)
 }
 
 export interface AlertsDatabase {
-  raw: DatabaseSync
+  raw: SqlDriver
   close(): void
   get<T>(sql: string, ...params: unknown[]): T | undefined
   all<T>(sql: string, ...params: unknown[]): T[]
@@ -390,26 +424,199 @@ export interface AlertsDatabase {
   transaction<T>(fn: () => T): T
 }
 
-/** Opens (and migrates) the alerts database. `dbFile` may be `:memory:` for tests. */
-export function openAlertsDatabase(dbFile: string, log: (m: string) => void = () => {}): AlertsDatabase {
-  if (dbFile !== ':memory:') {
-    const dir = path.dirname(dbFile)
-    mkdirSync(dir, { recursive: true })
+type LibsqlConstructor = new (
+  url: string,
+  options?: { authToken?: string; timeout?: number },
+) => SqlDriver
+
+/**
+ * Loads the official `libsql` client lazily. Local/test runs never touch the
+ * native binding, and the Vercel bundle keeps it external (esbuild
+ * `packages: 'external'`) so Vercel can trace the platform binary.
+ */
+function loadLibsql(): LibsqlConstructor {
+  const require = createRequire(import.meta.url)
+  const mod = require('libsql') as LibsqlConstructor | { default: LibsqlConstructor }
+  return (typeof mod === 'function' ? mod : mod.default) as LibsqlConstructor
+}
+
+function hostOf(url: string): string {
+  try {
+    return new URL(url).host || 'remote'
+  } catch {
+    return 'remote'
   }
-  const raw = new DatabaseSync(dbFile)
-  raw.exec('PRAGMA journal_mode = WAL;')
-  raw.exec('PRAGMA foreign_keys = ON;')
-  raw.exec('PRAGMA busy_timeout = 5000;')
-  // Overwrite deleted/replaced content instead of leaving stale bytes in free
-  // pages. This is a defence-in-depth control for PII/token-bearing rows.
-  raw.exec('PRAGMA secure_delete = ON;')
+}
+
+/** A dropped Hrana stream is retryable; a SQL error is not. */
+function isTransportError(error: unknown): boolean {
+  return error instanceof Error && error.message.startsWith('Hrana(')
+}
+
+/** Synchronous backoff (the driver API is blocking by design). */
+function sleepSync(ms: number): void {
+  Atomics.wait(new Int32Array(new SharedArrayBuffer(4)), 0, 0, ms)
+}
+
+/**
+ * Wraps a synchronous driver in the app-facing database interface.
+ *
+ * Turso can drop an idle HTTP/2 stream. Reads and schema setup are retried on
+ * a fresh connection; writes are never retried because a lost response is
+ * ambiguous (the statement may already have committed).
+ */
+function wrapDriver(raw: SqlDriver, create: () => SqlDriver, beginSql: string): AlertsDatabase {
+  let driver = raw
+  let inTransaction = false
+
+  const reset = () => {
+    try {
+      driver.close()
+    } catch {
+      // ignore
+    }
+    driver = create()
+  }
+
+  const retryingRead = <T>(op: (db: SqlDriver) => T): T => {
+    for (let attempt = 0; ; attempt += 1) {
+      try {
+        return op(driver)
+      } catch (error) {
+        // Never swap the connection under an open transaction: that would
+        // silently discard its writes.
+        if (inTransaction || attempt >= 2 || !isTransportError(error)) throw error
+        sleepSync(200 * (attempt + 1))
+        reset()
+      }
+    }
+  }
+
+  return {
+    get raw() {
+      return driver
+    },
+    close() {
+      driver.close()
+    },
+    get<T>(sql: string, ...params: SQLInputValue[]): T | undefined {
+      return retryingRead((db) => db.prepare(sql).get(...params) as T | undefined)
+    },
+    all<T>(sql: string, ...params: SQLInputValue[]): T[] {
+      return retryingRead((db) => db.prepare(sql).all(...params) as T[])
+    },
+    run(sql: string, ...params: SQLInputValue[]) {
+      try {
+        const info = driver.prepare(sql).run(...params)
+        return { changes: Number(info.changes), lastInsertRowid: Number(info.lastInsertRowid) }
+      } catch (error) {
+        // Do not retry, but replace a dead connection so the next request does
+        // not inherit it.
+        if (!inTransaction && isTransportError(error)) reset()
+        throw error
+      }
+    },
+    transaction<T>(fn: () => T): T {
+      retryingRead((db) => db.exec(beginSql))
+      inTransaction = true
+      try {
+        const result = fn()
+        driver.exec('COMMIT;')
+        return result
+      } catch (error) {
+        try {
+          driver.exec('ROLLBACK;')
+        } catch (rollbackError) {
+          if (isTransportError(error) || isTransportError(rollbackError)) reset()
+        }
+        throw error
+      } finally {
+        inTransaction = false
+      }
+    },
+  }
+}
+
+/** Creates/updates the schema shared by every storage backend. */
+function initializeSchema(raw: SqlDriver, log: (m: string) => void, beginSql: string): void {
   raw.exec(SCHEMA)
   // Column additions for databases created by earlier releases.
   ensureColumn(raw, 'email_notifications', 'next_attempt_at', 'INTEGER')
   ensureColumn(raw, 'email_notifications', 'last_event_at', 'INTEGER')
   ensureColumn(raw, 'email_notifications', 'duplicate_risk', 'INTEGER NOT NULL DEFAULT 0')
-  migrateEmailStatuses(raw, log)
+  migrateEmailStatuses(raw, log, beginSql)
   raw.exec(SCHEMA)
+}
+
+function openTursoDatabase(
+  url: string,
+  authToken: string,
+  log: (m: string) => void,
+): AlertsDatabase {
+  if (!/^(libsql|https?):\/\//i.test(url)) {
+    throw new Error('TURSO_DATABASE_URL must start with libsql:// or https://')
+  }
+  if (!authToken) {
+    throw new Error('TURSO_AUTH_TOKEN must be set when TURSO_DATABASE_URL is set')
+  }
+
+  const Database = loadLibsql()
+  const create = (): SqlDriver => {
+    const driver = new Database(url, { authToken })
+    // Server-side pragmas: WAL is already the storage engine on Turso and some
+    // pragmas are connection-local or unsupported remotely. Best effort only —
+    // an unsupported pragma must never take the alerts API down.
+    for (const pragma of [
+      'PRAGMA journal_mode = WAL;',
+      'PRAGMA foreign_keys = ON;',
+      'PRAGMA busy_timeout = 5000;',
+    ]) {
+      try {
+        driver.exec(pragma)
+      } catch {
+        // ignore unsupported pragma
+      }
+    }
+    return driver
+  }
+
+  let raw = create()
+  for (let attempt = 0; ; attempt += 1) {
+    try {
+      initializeSchema(raw, log, 'BEGIN;')
+      break
+    } catch (error) {
+      try {
+        raw.close()
+      } catch {
+        // ignore
+      }
+      if (attempt >= 2 || !isTransportError(error)) throw error
+      sleepSync(250 * (attempt + 1))
+      raw = create()
+    }
+  }
+  log(`[alerts] database ready (turso: ${hostOf(url)})`)
+  return wrapDriver(raw, create, 'BEGIN;')
+}
+
+function openLocalDatabase(dbFile: string, log: (m: string) => void): AlertsDatabase {
+  if (dbFile !== ':memory:') {
+    const dir = path.dirname(dbFile)
+    mkdirSync(dir, { recursive: true })
+  }
+  const create = (): SqlDriver => {
+    const driver = new DatabaseSync(dbFile) as unknown as SqlDriver
+    driver.exec('PRAGMA journal_mode = WAL;')
+    driver.exec('PRAGMA foreign_keys = ON;')
+    driver.exec('PRAGMA busy_timeout = 5000;')
+    // Overwrite deleted/replaced content instead of leaving stale bytes in free
+    // pages. This is a defence-in-depth control for PII/token-bearing rows.
+    driver.exec('PRAGMA secure_delete = ON;')
+    return driver
+  }
+  const raw = create()
+  initializeSchema(raw, log, 'BEGIN IMMEDIATE;')
   if (dbFile !== ':memory:') {
     // Best effort on Windows (ACLs are managed by the volume); effective on
     // Linux/Railway where the database lives on the persistent volume.
@@ -423,35 +630,30 @@ export function openAlertsDatabase(dbFile: string, log: (m: string) => void = ()
     }
   }
   log(`[alerts] database ready (${dbFile})`)
-  return {
-    raw,
-    close() {
-      raw.close()
-    },
-    get<T>(sql: string, ...params: SQLInputValue[]): T | undefined {
-      return raw.prepare(sql).get(...params) as T | undefined
-    },
-    all<T>(sql: string, ...params: SQLInputValue[]): T[] {
-      return raw.prepare(sql).all(...params) as T[]
-    },
-    run(sql: string, ...params: SQLInputValue[]) {
-      const info = raw.prepare(sql).run(...params)
-      return { changes: Number(info.changes), lastInsertRowid: Number(info.lastInsertRowid) }
-    },
-    transaction<T>(fn: () => T): T {
-      raw.exec('BEGIN IMMEDIATE;')
-      try {
-        const result = fn()
-        raw.exec('COMMIT;')
-        return result
-      } catch (error) {
-        try {
-          raw.exec('ROLLBACK;')
-        } catch {
-          // ignore rollback failure
-        }
-        throw error
-      }
-    },
+  return wrapDriver(raw, create, 'BEGIN IMMEDIATE;')
+}
+
+/**
+ * Opens (and migrates) the alerts database.
+ *
+ * `turso` selects the persistent Turso backend; without it `dbFile` is used
+ * (`:memory:` in tests). Production refuses to fall back to local storage,
+ * which on Vercel would silently land in ephemeral `/tmp`.
+ */
+export function openAlertsDatabase(
+  dbFile: string,
+  log: (m: string) => void = () => {},
+  turso?: TursoDatabaseConfig | null,
+): AlertsDatabase {
+  const url = turso?.url?.trim() ?? ''
+  if (url) return openTursoDatabase(url, turso?.authToken?.trim() ?? '', log)
+  // On Vercel the only writable path is ephemeral /tmp, which silently loses
+  // subscribers and queued mail on every cold start. Fail closed there instead
+  // of pretending the database is durable. Other hosts may still use dbFile.
+  if (process.env.VERCEL === '1' || process.env.VERCEL_ENV) {
+    throw new Error(
+      'TURSO_DATABASE_URL must be set on Vercel: refusing to use ephemeral /tmp storage.',
+    )
   }
+  return openLocalDatabase(dbFile, log)
 }

@@ -79,7 +79,7 @@ function purposeSecret(config: AlertsConfig, purpose: TokenPurpose): string {
 export function createAlertsRuntime(options: CreateRuntimeOptions, log: (m: string) => void = () => {}): AlertsRuntime {
   const config = options.config
   const inject = options.inject ?? {}
-  const db = inject.db ?? openAlertsDatabase(config.dbFile, log)
+  const db = inject.db ?? openAlertsDatabase(config.dbFile, log, config.turso)
   const provider = inject.provider !== undefined ? inject.provider : defaultProvider(config, log)
 
   const schedulerState = { running: false, lastAttemptAt: null as number | null }

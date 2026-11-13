@@ -73,6 +73,7 @@ export function makeAlertsConfig(overrides: Partial<AlertsConfig> = {}): AlertsC
     retentionDays: 90,
     auditLogRetentionDays: 365,
     dbFile: ':memory:',
+    turso: null,
     schedulerDisabled: true,
     testRecipient: 'alerts@test.airguard',
     testSendEnabled: true,
