@@ -4,12 +4,7 @@
   "outputDirectory": "dist",
   "functions": {
     "api/index.js": {
-      "includeFiles": [
-        "node_modules/libsql/**",
-        "node_modules/@libsql/**",
-        "node_modules/@neon-rs/**",
-        "node_modules/detect-libc/**"
-      ]
+      "includeFiles": "node_modules/@libsql/linux-x64-gnu/**"
     }
   },
   "rewrites": [
