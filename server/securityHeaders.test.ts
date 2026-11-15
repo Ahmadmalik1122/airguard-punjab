@@ -3,7 +3,7 @@ import type { AddressInfo } from 'node:net'
 import type { Server } from 'node:http'
 import { createApp } from './app'
 import type { AssistantConfig } from './config'
-import { contentSecurityPolicy, PERMISSIONS_POLICY } from './securityHeaders'
+import { contentSecurityPolicy, PERMISSIONS_POLICY, REFERRER_POLICY } from './securityHeaders'
 
 /**
  * F-03: headers must harden the browser without breaking the app's real
@@ -62,7 +62,8 @@ describe('browser hardening headers (F-03)', () => {
 
     expect(res.headers.get('x-frame-options')).toBe('DENY')
     expect(res.headers.get('x-content-type-options')).toBe('nosniff')
-    expect(res.headers.get('referrer-policy')).toBe('same-origin')
+    expect(res.headers.get('referrer-policy')).toBe(REFERRER_POLICY)
+    expect(REFERRER_POLICY).toBe('strict-origin-when-cross-origin')
     expect(res.headers.get('permissions-policy')).toBe(PERMISSIONS_POLICY)
     expect(res.headers.get('cross-origin-opener-policy')).toBe('same-origin')
     expect(res.headers.get('cross-origin-resource-policy')).toBe('same-origin')

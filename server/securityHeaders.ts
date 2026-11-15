@@ -55,11 +55,16 @@ export const PERMISSIONS_POLICY = [
   'usb=()',
 ].join(', ')
 
+// Sends only the site origin (never a path or query string) to cross-origin
+// resources. OpenStreetMap requires this Referer on browser tile requests and
+// may return a 403r "Access blocked" tile when it is absent.
+export const REFERRER_POLICY = 'strict-origin-when-cross-origin'
+
 export function applySecurityHeaders(res: Response, options: SecurityHeaderOptions): void {
   res.setHeader('Content-Security-Policy', contentSecurityPolicy(options.production))
   res.setHeader('X-Frame-Options', 'DENY')
   res.setHeader('X-Content-Type-Options', 'nosniff')
-  res.setHeader('Referrer-Policy', 'same-origin')
+  res.setHeader('Referrer-Policy', REFERRER_POLICY)
   res.setHeader('Permissions-Policy', PERMISSIONS_POLICY)
   // Isolate the browsing context and prevent other origins embedding responses.
   res.setHeader('Cross-Origin-Opener-Policy', 'same-origin')

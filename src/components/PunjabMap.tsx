@@ -21,6 +21,10 @@ export interface MapPoint {
 const TILE_URL = 'https://tile.openstreetmap.org/{z}/{x}/{y}.png'
 const ATTRIBUTION =
   '&copy; <a href="https://www.openstreetmap.org/copyright">OpenStreetMap</a> contributors'
+// OSM requires web clients to identify the originating site. Set this on every
+// tile image as well as at the HTTP-header level so a future hosting-header
+// regression cannot silently turn the basemap into OSM's 403r blocked tiles.
+const TILE_REFERRER_POLICY = 'strict-origin-when-cross-origin' as const
 
 /** If no tile has loaded after this long, show the user-facing tile-error notice. */
 const TILE_TIMEOUT_MS = 8000
@@ -110,6 +114,7 @@ export function PunjabMap({
       const layer = L.tileLayer(TILE_URL, {
         attribution: ATTRIBUTION,
         maxZoom: 19,
+        referrerPolicy: TILE_REFERRER_POLICY,
         // NOTE: no `detectRetina` — standard OSM tiles are 256px; requesting @2x would use a
         // different, unsupported URL shape.
       })

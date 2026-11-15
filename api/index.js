@@ -3149,11 +3149,12 @@ var PERMISSIONS_POLICY = [
   "payment=()",
   "usb=()"
 ].join(", ");
+var REFERRER_POLICY = "strict-origin-when-cross-origin";
 function applySecurityHeaders(res, options) {
   res.setHeader("Content-Security-Policy", contentSecurityPolicy(options.production));
   res.setHeader("X-Frame-Options", "DENY");
   res.setHeader("X-Content-Type-Options", "nosniff");
-  res.setHeader("Referrer-Policy", "same-origin");
+  res.setHeader("Referrer-Policy", REFERRER_POLICY);
   res.setHeader("Permissions-Policy", PERMISSIONS_POLICY);
   res.setHeader("Cross-Origin-Opener-Policy", "same-origin");
   res.setHeader("Cross-Origin-Resource-Policy", "same-origin");
