@@ -79,6 +79,18 @@ export interface AlertsConfig {
   }
   /** Disables the background loop (used in tests and optional worker mode). */
   schedulerDisabled: boolean
+  /**
+   * Shared secret for the scheduler-trigger endpoint (`/api/alerts/cron`).
+   * Required on hosts without a long-running process (e.g. Vercel), where an
+   * external cron calls the endpoint instead of `startScheduler()`.
+   * null = the trigger endpoint is disabled.
+   */
+  cronSecret: string | null
+  /**
+   * Enables the once-per-day air-quality summary email. Off by default so the
+   * feature can be staged without changing existing subscriber behaviour.
+   */
+  dailyDigestEnabled: boolean
   /** Recipient for the admin "Send & Verify Test Email" action. Defaults to the sender. */
   testRecipient: string
   /**
@@ -171,6 +183,11 @@ export function readAlertsConfig(env: NodeJS.ProcessEnv = process.env): AlertsCo
       dailyEmailLimit: intFromEnvServer(env.ALERT_DAILY_EMAIL_LIMIT, 300, 1, 100_000),
     },
     schedulerDisabled: boolFromEnv(env.ALERT_SCHEDULER_DISABLED),
+    // `CRON_SECRET` is the name Vercel injects automatically as
+    // `Authorization: Bearer <value>` for cron invocations; the ALERT_-prefixed
+    // name is accepted for other schedulers.
+    cronSecret: env.CRON_SECRET?.trim() || env.ALERT_CRON_SECRET?.trim() || null,
+    dailyDigestEnabled: boolFromEnv(env.ALERT_DAILY_DIGEST_ENABLED),
     testRecipient:
       env.ALERT_TEST_RECIPIENT?.trim() ||
       env.EMAIL_FROM_ADDRESS?.trim() ||
@@ -218,6 +235,9 @@ export function assertSecureProductionConfig(
   requireSecret('EMAIL_VERIFICATION_TOKEN_SECRET', config.verificationSecret)
   requireSecret('EMAIL_UNSUBSCRIBE_TOKEN_SECRET', config.unsubscribeSecret)
   requireSecret('BREVO_WEBHOOK_SECRET', config.brevoWebhookSecret)
+  // Optional, but if a cron trigger is configured it must be unguessable: the
+  // endpoint can send real subscriber email.
+  if (config.cronSecret) requireSecret('CRON_SECRET', config.cronSecret)
   requireSecret('ALERT_PAYLOAD_ENCRYPTION_KEY', config.payloadEncryptionKey)
   if (config.gmail.enabled) {
     requireSecret('GMAIL_TOKEN_ENCRYPTION_KEY', config.gmail.encryptionKey)

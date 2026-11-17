@@ -199,6 +199,23 @@ describe('subscription lifecycle', () => {
     expect(reusedGet.status).toBe(400)
   })
 
+  it('queues exactly one post-verification welcome after a successful verify', () => {
+    const rows = runtime.db.all<{ status: string; payload: string }>(
+      `SELECT en.status AS status, en.payload AS payload
+       FROM email_notifications en
+       JOIN subscribers s ON s.id = en.subscriber_id
+       WHERE s.email='ahmad@example.com' AND en.notification_type='welcome_verified'
+       ORDER BY en.rowid`,
+    )
+    expect(rows).toHaveLength(1)
+    // Sending is paused in this suite, so the job is queued, not sent.
+    expect(rows[0].status).toBe('queued')
+    // The manage link and unsubscribe link are present (encrypted at rest).
+    const json = decryptPayload(rows[0].payload, derivePayloadKey(runtime.config)) ?? ''
+    expect(json).toContain('/manage?token=')
+    expect(json).toContain('/unsubscribe?token=')
+  })
+
   it('rejects an expired verification token', async () => {
     await subscribeIn({ email: 'late@example.com' })
     const { verify } = await tokensFromQueue('welcome', 'late@example.com')

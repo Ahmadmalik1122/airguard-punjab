@@ -342,6 +342,34 @@ CREATE TABLE IF NOT EXISTS audit_log (
   created_at INTEGER NOT NULL
 );
 CREATE INDEX IF NOT EXISTS idx_audit_created ON audit_log (created_at DESC);
+
+/* Scheduler-trigger support (serverless hosts have no long-running process). */
+CREATE TABLE IF NOT EXISTS cron_runs (
+  id INTEGER PRIMARY KEY AUTOINCREMENT,
+  job TEXT NOT NULL,
+  started_at INTEGER NOT NULL,
+  finished_at INTEGER,
+  status TEXT NOT NULL DEFAULT 'running'
+    CHECK (status IN ('running','success','failed','skipped')),
+  note TEXT
+);
+CREATE INDEX IF NOT EXISTS idx_cron_runs_started ON cron_runs (started_at DESC);
+
+/* Best-effort cross-instance lock so two cron invocations cannot overlap. */
+CREATE TABLE IF NOT EXISTS job_locks (
+  lock_key TEXT PRIMARY KEY,
+  locked_at INTEGER NOT NULL,
+  note TEXT
+);
+
+/* Shared fixed-window counters: in-process limiters reset on every serverless
+   cold start, so the email-sending endpoints also count in the database. */
+CREATE TABLE IF NOT EXISTS rate_limits (
+  bucket_key TEXT PRIMARY KEY,
+  window_start INTEGER NOT NULL,
+  hits INTEGER NOT NULL DEFAULT 0
+);
+CREATE INDEX IF NOT EXISTS idx_rate_limits_window ON rate_limits (window_start);
 `
 
 /**

@@ -277,6 +277,157 @@ Unsubscribe: ${ctx.unsubscribeUrl}`
   return { subject: 'Verify Your Email — AirGuard Punjab', html, text }
 }
 
+export function welcomeVerifiedEmail(args: {
+  subscriber: { fullName: string; coverageLabel: string; severityLevels: string[]; recoveryEnabled: boolean }
+  manageUrl: string
+  ctx: TemplateContext
+}): EmailTemplate {
+  const { subscriber, manageUrl, ctx } = args
+  const severity = subscriber.severityLevels
+    .map((level) => (level === 'critical' ? 'critical (very unhealthy)' : 'warning (unhealthy)'))
+    .join(' and ')
+  const body = `
+<tr><td style="padding:0 28px 8px;">
+  ${greeting(subscriber.fullName)}
+  <p style="margin:0 0 12px;font-size:14px;line-height:1.6;color:${TEXT};">
+    Your email address is verified — <strong>${escapeHtml(subscriber.coverageLabel)}</strong> alerts are now active.
+  </p>
+  <p style="margin:0 0 12px;font-size:13.5px;line-height:1.7;color:${TEXT};">
+    You will receive an email when ${escapeHtml(subscriber.coverageLabel)} crosses your selected
+    threshold${severity ? ` (${escapeHtml(severity)} US AQI)` : ''}, and when air quality improves again${
+      subscriber.recoveryEnabled ? '' : ' (recovery emails are currently off)'
+    }. Alerts are confirmed across consecutive hourly CAMS readings, so a single spike will not email you.
+  </p>
+  <p style="margin:0 0 12px;font-size:13.5px;line-height:1.7;color:${TEXT};">
+    Every email includes a one-click unsubscribe link, and this manage link lets you change coverage or
+    preferences at any time.
+  </p>
+</td></tr>
+<tr><td align="center" style="padding:4px 28px 16px;">
+  <a href="${escapeHtml(manageUrl)}" style="display:inline-block;background:${SKY};color:${WHITE};text-decoration:none;font-size:14.5px;font-weight:700;padding:12px 26px;border-radius:9px;">Manage my alerts</a>
+</td></tr>`
+  const footer =
+    'You are receiving this because you confirmed this address for AirGuard Punjab alerts. No further confirmation is needed.'
+  const html = layout({
+    title: 'Your AirGuard alerts are active',
+    preheader: `${subscriber.coverageLabel} alerts are now active.`,
+    bodyHtml: body,
+    footerNote: footer,
+    ctx,
+  })
+  const text = `AirGuard Punjab — Your Alerts Are Active
+
+Hello ${subscriber.fullName},
+
+Your email address is verified. ${subscriber.coverageLabel} alerts are now active.
+
+You will receive an email when ${subscriber.coverageLabel} crosses your selected threshold${
+    severity ? ` (${severity} US AQI)` : ''
+  }, and when air quality improves again${subscriber.recoveryEnabled ? '' : ' (recovery emails are currently off)'}.
+
+Manage your alerts: ${manageUrl}
+Unsubscribe: ${ctx.unsubscribeUrl}
+
+Air values come from the CAMS global atmospheric model via Open-Meteo — model estimates, not ground-station measurements.`
+  return { subject: 'Your AirGuard Punjab alerts are active', html, text }
+}
+
+export interface DailyDigestEntry {
+  divisionId: string
+  divisionName: string
+  aqi: number
+  observedAt: number
+  primaryPollutant: string
+  dataSource: string
+}
+
+export function dailyDigestEmail(args: {
+  subscriber: { fullName: string }
+  entries: DailyDigestEntry[]
+  dayLabel: string
+  ctx: TemplateContext
+}): EmailTemplate {
+  const { subscriber, entries, dayLabel, ctx } = args
+  const worst = entries.reduce(
+    (acc, entry) => (entry.aqi > acc.aqi ? entry : acc),
+    entries[0],
+  )
+  const worstCategory = categoryLabelFor(worst.aqi)
+
+  const rows = entries
+    .slice()
+    .sort((a, b) => b.aqi - a.aqi)
+    .map(
+      (entry) => `
+<tr>
+  <td style="padding:8px 10px;border-bottom:1px solid ${BORDER};font-size:13px;color:${NAVY};font-weight:600;">${escapeHtml(entry.divisionName)}</td>
+  <td align="right" style="padding:8px 10px;border-bottom:1px solid ${BORDER};font-size:13px;color:${TEXT};">${fmtAqi(entry.aqi)}</td>
+  <td style="padding:8px 10px;border-bottom:1px solid ${BORDER};font-size:12px;color:${MUTED};">${escapeHtml(categoryLabelFor(entry.aqi))}</td>
+  <td style="padding:8px 10px;border-bottom:1px solid ${BORDER};font-size:12px;color:${MUTED};">${escapeHtml(entry.primaryPollutant)}</td>
+</tr>`,
+    )
+    .join('')
+
+  const body = `
+<tr><td style="padding:0 28px 10px;">
+  ${greeting(subscriber.fullName)}
+  <p style="margin:0 0 14px;font-size:14px;line-height:1.6;color:${TEXT};">
+    Here is your daily air-quality summary for <strong>${escapeHtml(dayLabel)}</strong>.
+    The worst reading is <strong>${fmtAqi(worst.aqi)} US AQI (${escapeHtml(worstCategory)})</strong>
+    in ${escapeHtml(worst.divisionName)}.
+  </p>
+</td></tr>
+<tr><td style="padding:0 28px 12px;">
+  <table role="presentation" width="100%" cellpadding="0" cellspacing="0" style="background:${SOFT};border:1px solid ${BORDER};border-radius:10px;border-collapse:collapse;">
+    <tr>
+      <th align="left" style="padding:8px 10px;font-size:10.5px;letter-spacing:0.7px;text-transform:uppercase;color:${MUTED};">Division</th>
+      <th align="right" style="padding:8px 10px;font-size:10.5px;letter-spacing:0.7px;text-transform:uppercase;color:${MUTED};">US AQI</th>
+      <th align="left" style="padding:8px 10px;font-size:10.5px;letter-spacing:0.7px;text-transform:uppercase;color:${MUTED};">Category</th>
+      <th align="left" style="padding:8px 10px;font-size:10.5px;letter-spacing:0.7px;text-transform:uppercase;color:${MUTED};">Primary</th>
+    </tr>
+    ${rows}
+  </table>
+</td></tr>
+<tr><td style="padding:0 28px 12px;">
+  <p style="margin:0;font-size:13.5px;line-height:1.6;color:${TEXT};">Today's guidance: ${escapeHtml(adviceFor(worst.aqi))}</p>
+</td></tr>
+<tr><td style="padding:0 28px 12px;">
+  <a href="${escapeHtml(ctx.appBaseUrl ? `${ctx.appBaseUrl}/cities` : '')}" style="display:inline-block;color:${SKY};text-decoration:underline;font-size:13.5px;font-weight:600;">Open the live dashboard</a>
+</td></tr>`
+  const footer = 'Daily digests are sent once per day for the coverage you selected. Alert emails for threshold crossings are separate.'
+  const html = layout({
+    title: 'Your daily air-quality digest',
+    preheader: `${escapeHtml(dayLabel)}: worst ${fmtAqi(worst.aqi)} US AQI in ${worst.divisionName}.`,
+    bodyHtml: body,
+    footerNote: footer,
+    ctx,
+  })
+  const textLines = entries
+    .slice()
+    .sort((a, b) => b.aqi - a.aqi)
+    .map(
+      (entry) =>
+        `${entry.divisionName} — ${fmtAqi(entry.aqi)} US AQI (${categoryLabelFor(entry.aqi)}), primary ${entry.primaryPollutant}, observed ${fmtObserved(entry.observedAt)}`,
+    )
+  const text = `AirGuard Punjab — Daily Air-Quality Digest (${dayLabel})
+
+Hello ${subscriber.fullName},
+
+${textLines.join('\n')}
+
+Worst reading: ${fmtAqi(worst.aqi)} US AQI (${worstCategory}) in ${worst.divisionName}.
+Guidance: ${adviceFor(worst.aqi)}
+
+All values are CAMS model estimates via Open-Meteo, not ground-station measurements.
+Dashboard: ${ctx.appBaseUrl || '(configure APP_BASE_URL)'}
+Unsubscribe: ${ctx.unsubscribeUrl}`
+  return {
+    subject: `Daily Air-Quality Digest — ${dayLabel} | AirGuard Punjab`,
+    html,
+    text,
+  }
+}
+
 export function divisionAlertEmail(args: {
   subscriber: { fullName: string }
   event: AlertEventRow

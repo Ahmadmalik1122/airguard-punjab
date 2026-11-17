@@ -16,6 +16,10 @@ mounts into the existing Express app without changing any existing behaviour.
 | Escalation | Warning → critical crossing produces an `escalation` event and resolves the warning event |
 | Recovery with hysteresis | Notification turns off below `warningAqi − hysteresisAqi`, requires `confirmReadings`; recovery emails only for divisions the subscriber was actually alerted about |
 | Never email unverified / unsubscribed | Verified+active subscribers only, enforced in every send path; unsubscribe deactivates instantly and cancels queued mail |
+| Post-verification welcome | `POST /verify` queues a one-time "your alerts are active" email (`welcome_verified`) with a manage link; the send is awaited so a serverless freeze cannot strand it |
+| Daily air-quality digest | `dailyDigest.ts` sends one summary per subscriber per Pakistan calendar day, scoped to their coverage, only from fresh readings; opt-in via `ALERT_DAILY_DIGEST_ENABLED=1` |
+| Bounce / complaint suppression | Brevo `spam`, `complaint`, `unsubscribed`, hard-bounce, blocked and invalid events deactivate the matching subscriber and cancel their queued mail |
+| Serverless scheduling | `GET/POST /api/alerts/cron` runs exactly one scheduler pass (`tick` or `?job=daily`), authenticated by `CRON_SECRET`, with a database lock and `cron_runs` audit trail |
 | Branded templates | 7 table-based HTML emails with text alternatives (see [Templates](#email-templates)) |
 | Provider | Brevo transactional API with retries + exponential backoff; "accepted" ≠ "delivered" is tracked separately |
 | Persistent queue | `email_notifications` rows survive restarts; payloads are stored so retries re-send identical content |
@@ -94,6 +98,9 @@ Single SQLite file (`.gitignore`d under `data/`), accessed with the built-in
 - **delivery_tests** — admin "Send & Verify" records: `id, identifier (unique), recipient, subject, provider_message_id, status, created_at, accepted_at, gmail_checked_at, gmail_found_at, gmail_location ('inbox'|'spam'), error_message`
 - **gmail_credentials** — single row (id=1) with the OAuth mailbox email, AES-256-GCM encrypted refresh/access tokens, expiry, scope, timestamps. Tokens never leave the server.
 - **monitor_runs** — `started_at, finished_at, status, events_detected, note`
+- **cron_runs** — one row per scheduler-trigger invocation: `job ('tick'|'daily'), started_at, finished_at, status ('running'|'success'|'failed'|'skipped'), note`
+- **job_locks** — best-effort cross-instance lock (`lock_key, locked_at, note`) so two cron invocations cannot overlap; a stale lock expires after 10 minutes
+- **rate_limits** — shared fixed-window counters (`bucket_key, window_start, hits`) for the email-sending endpoints; expired windows are pruned by the retention pass
 
 Row-shape types in `db.ts` are deliberately **snake_case** (they mirror the
 columns); only the HTTP layer aliases them to camelCase for JSON output.
@@ -244,6 +251,8 @@ ADMIN_TOKEN=<long random token>
 ALERT_TEST_RECIPIENT=you@gmail.com            # optional test-email recipient
 ALERT_EMAIL_SEND_PAUSED=0                     # 1 = monitor only, never drain the email queue
 BREVO_WEBHOOK_SECRET=<random secret>          # optional until webhooks are configured
+CRON_SECRET=<32-byte hex>                     # enables /api/alerts/cron (serverless scheduling)
+ALERT_DAILY_DIGEST_ENABLED=0                  # 1 = one daily summary email per subscriber
 GMAIL_CLIENT_ID=...                           # optional Gmail verification
 GMAIL_CLIENT_SECRET=...
 GMAIL_REDIRECT_URI=https://your-app.example.com/api/alerts/gmail/callback
@@ -272,6 +281,35 @@ Notes:
   bundled into the browser. Never use `VITE_` prefixes for these values.
 
 ## Scheduler & deployment
+
+### Serverless hosts (Vercel): external trigger
+
+Vercel functions freeze between requests, so `setInterval` cannot drive the
+15-minute pass. The same code runs one pass per HTTP call instead:
+
+| Endpoint | Work performed | Recommended cadence |
+| --- | --- | --- |
+| `GET/POST /api/alerts/cron` | monitor → housekeeping → fan-out → queue drain → retention | every 15 min |
+| `GET/POST /api/alerts/cron?job=daily` | daily digest → queue drain | once a day (~09:00 PKT) |
+
+- Authentication: `Authorization: Bearer $CRON_SECRET` (Vercel Cron sends this
+  automatically) or a custom `x-cron-secret` header. With `CRON_SECRET` unset
+  the endpoint answers `503 cron-disabled`, so deploying this code starts
+  nothing. Secrets in the query string are rejected.
+- Vercel Hobby cron jobs may run **only once per day** (±59 min jitter). That
+  fits the `daily` job; it cannot drive the 15-minute `tick`.
+- For the `tick`, use a free external scheduler (cron-job.org: 1-minute
+  granularity, no monthly minute quota) or GitHub Actions (private repo:
+  2,000 minutes/month ⇒ 30-minute interval minimum). Point it at the `tick`
+  URL and send the secret header.
+- Overlap and retries are safe: `job_locks` stops concurrent invocations and
+  the data layer is idempotent (event fingerprints, per-subscriber digest
+  fingerprints, atomic queue claim). Each run is written to `cron_runs` and
+  surfaced in `/admin/alerts`.
+- The daily digest is skipped entirely while `ALERT_EMAIL_SEND_PAUSED` is set,
+  so unpausing later cannot deliver a backlog of stale summaries.
+
+### Long-running host
 
 - `server/index.ts` starts the scheduler when alerts are configured and stops
   it on `SIGINT`/`SIGTERM` (drains the in-flight tick).
@@ -326,13 +364,14 @@ to `data/airguard-alerts.db`; back that directory up with any SQLite backup tool
   prefetchers/scanners cannot burn the one-time token. `POST /verify` with the
   token consumes it once and activates the subscription. The landing page asks
   the recipient to confirm before the POST.
-- Rate limits (per process): signup 8 / 10 min per IP plus 5 onboarding emails
+- Rate limits: signup 8 / 10 min per IP plus 5 onboarding emails
   per address / hour; resend 10 / hour per IP and 3 / hour per email; verify
   30 / min per IP; manage 60 / min per IP; unsubscribe 60 / min per IP;
-  test-email 6 / hour per IP; admin login 5 / 15 min per IP. Limiters live in
-  memory, so run exactly one API replica or put a shared limiter/WAF in front
-  of multiple replicas. Behind a proxy, set `TRUST_PROXY_HOPS` to the exact
-  hop count (never a blanket `true`).
+  test-email 6 / hour per IP; admin login 5 / 15 min per IP. The email-sending
+  endpoints (subscribe, resend) enforce both an in-process limiter and a shared
+  database counter, so cold starts and multiple serverless instances share the
+  same budget. The remaining limiters are per process; behind a proxy set
+  `TRUST_PROXY_HOPS` to the exact hop count (never a blanket `true`).
 - Admin endpoints require a bearer token or a short-lived `HttpOnly`
   `SameSite=Strict` session cookie plus a CSRF header, and disable caching
   (`no-store`). The UI masks recipient addresses by default; revealing them is
@@ -353,26 +392,33 @@ Every layer is tested offline (in-memory DB, injected dataset loader, injected
 provider, fixed clock):
 
 ```powershell
-npx vitest run server/alerts   # 87 alert tests
-npx vitest run                 # whole repo (166 tests)
+npx vitest run server/alerts   # 108 alert tests
+npx vitest run                 # whole repo (209 tests)
 npx tsc --noEmit               # type check
 npm run build                  # production build
 ```
 
 Suites:
 
-- `subscriptions.test.ts` — 11 HTTP lifecycle tests (validation, verify/reuse,
-  expired token, 409, verification gating, manage PATCH, unsubscribe canceling
-  queued mail, admin auth, anti-enumeration)
+- `subscriptions.test.ts` — 12 HTTP lifecycle tests (validation, verify/reuse,
+  expired token, post-verification welcome, verification gating, manage PATCH,
+  unsubscribe canceling queued mail, admin auth, anti-enumeration)
+- `cron.test.ts` — one-shot scheduler pass: tick orchestration, daily job,
+  fresh/stale locks, failure logging, plus the `/api/alerts/cron` endpoint
+  (503 without a secret, 401, invalid job, bearer and header auth)
+- `dailyDigest.test.ts` — daily digest: opt-in gate, send-pause gate, coverage
+  scoping, per-day dedupe, next-day delivery, stale-data omission, PKT day keys
+- `rateLimitDb.test.ts` — shared fixed-window limiter: limit/deny, window
+  rollover, namespace isolation, reset, pruning, fail-open behaviour
 - `digests.test.ts` — 8 division-filtering scenarios + digest scenarios A–H,
   including send pause, stale-claim recovery, delivered-alert recovery and
   All-Punjab combined-digest recovery coverage
 - `monitor.test.ts` — 11 monitoring edge cases (confirmation, staleness, future
   timestamps, outage, escalation, recovery, hysteresis, dedupe)
-- `diagnostics.test.ts` — 10 delivery tests (single test-email send + five-minute
+- `diagnostics.test.ts` — 11 delivery tests (single test-email send + five-minute
   all-status/concurrent dedupe guard, provider failure, unconfigured provider,
-  Brevo webhook dedupe/terminal
-  delivery, snake_case invalid-email handling, encrypted Gmail OAuth tokens +
+  Brevo webhook dedupe/terminal delivery, spam/hard-bounce suppression,
+  snake_case invalid-email handling, encrypted Gmail OAuth tokens +
   Spam search + revoke, admin auth, callback failures, webhook secret)
 - `admin.test.ts` — 4 admin-stats contract tests: all 10 divisions, verified
   counts, exact alert rules, pending-first queue ordering, known test-recipient

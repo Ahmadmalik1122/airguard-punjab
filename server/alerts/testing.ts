@@ -75,6 +75,8 @@ export function makeAlertsConfig(overrides: Partial<AlertsConfig> = {}): AlertsC
     dbFile: ':memory:',
     turso: null,
     schedulerDisabled: true,
+    cronSecret: 'test-cron-secret',
+    dailyDigestEnabled: false,
     testRecipient: 'alerts@test.airguard',
     testSendEnabled: true,
     brevoWebhookSecret: 'test-webhook-secret',

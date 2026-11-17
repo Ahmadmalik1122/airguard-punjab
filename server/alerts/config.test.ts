@@ -22,6 +22,7 @@ const STRONG = {
   webhook: 'D1e2F3g4H5i6J7k8L9m0N1o2P3q4R5s6',
   payload: 'E1f2G3h4I5j6K7l8M9n0O1p2Q3r4S5t6',
   gmail: 'F1g2H3i4J5k6L7m8N9o0P1q2R3s4T5u6',
+  cron: 'G1h2I3j4K5l6M7n8O9p0Q1r2S3t4U5v6',
 }
 
 function strongConfig(overrides: Partial<AlertsConfig> = {}): AlertsConfig {
@@ -31,6 +32,7 @@ function strongConfig(overrides: Partial<AlertsConfig> = {}): AlertsConfig {
     unsubscribeSecret: STRONG.unsubscribe,
     brevoWebhookSecret: STRONG.webhook,
     payloadEncryptionKey: STRONG.payload,
+    cronSecret: STRONG.cron,
     appBaseUrl: 'https://airguard.example.com',
     testRecipient: 'approved@example.com',
     gmail: {
@@ -88,6 +90,34 @@ describe('production config enforcement (F-11)', () => {
     expect(() =>
       assertSecureProductionConfig(config, { NODE_ENV: 'production' }),
     ).toThrow(/GMAIL_TOKEN_ENCRYPTION_KEY must be at least 32 characters/)
+  })
+
+  it('validates the cron trigger secret only when it is set', () => {
+    expect(() =>
+      assertSecureProductionConfig(strongConfig({ cronSecret: null }), { NODE_ENV: 'production' }),
+    ).not.toThrow()
+    expect(() =>
+      assertSecureProductionConfig(strongConfig({ cronSecret: 'too-short' }), {
+        NODE_ENV: 'production',
+      }),
+    ).toThrow(/CRON_SECRET must be at least 32 characters/)
+  })
+
+  it('reads the cron secret from CRON_SECRET or ALERT_CRON_SECRET', () => {
+    expect(readAlertsConfig({ CRON_SECRET: STRONG.cron } as NodeJS.ProcessEnv).cronSecret).toBe(
+      STRONG.cron,
+    )
+    expect(
+      readAlertsConfig({ ALERT_CRON_SECRET: STRONG.cron } as NodeJS.ProcessEnv).cronSecret,
+    ).toBe(STRONG.cron)
+    expect(readAlertsConfig({} as NodeJS.ProcessEnv).cronSecret).toBeNull()
+  })
+
+  it('keeps the daily digest off unless explicitly enabled', () => {
+    expect(readAlertsConfig({} as NodeJS.ProcessEnv).dailyDigestEnabled).toBe(false)
+    expect(
+      readAlertsConfig({ ALERT_DAILY_DIGEST_ENABLED: '1' } as NodeJS.ProcessEnv).dailyDigestEnabled,
+    ).toBe(true)
   })
 
   it('reads Turso settings from the environment', () => {

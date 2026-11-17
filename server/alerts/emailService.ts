@@ -49,7 +49,12 @@ export interface EnqueueArgs {
 
 export interface AlertsEmailService {
   enqueue(args: EnqueueArgs): { id: string }
-  processQueue(options?: { limit?: number }): Promise<QueueStats>
+  /**
+   * Drains queued/retry jobs. `onlyIds` restricts the pass to specific rows
+   * (used for onboarding mail so a signup never waits for, or is starved by,
+   * a large backlog).
+   */
+  processQueue(options?: { limit?: number; onlyIds?: string[] }): Promise<QueueStats>
   /** Idempotency helper: has this subscriber already been sent this event? */
   hasNotificationFor(subscriberId: string, alertEventId: string, types?: string[]): boolean
   /** Encrypts payloads written by an older release (raw links may be present). */
@@ -197,6 +202,8 @@ export function createAlertsEmailService(options: {
 
     async processQueue(runOptions) {
       const limit = runOptions?.limit ?? 25
+      const onlyIds = runOptions?.onlyIds
+      if (onlyIds && onlyIds.length === 0) return stats()
       // Crash recovery: a process that died between claiming a row (`sending`)
       // and recording the provider response would otherwise strand it forever.
       // Requeue only rows older than the safety window; provider is not called.
@@ -221,15 +228,18 @@ export function createAlertsEmailService(options: {
       if (!provider) return stats()
 
       const t = now()
+      const idFilter =
+        onlyIds && onlyIds.length > 0 ? ` AND id IN (${onlyIds.map(() => '?').join(',')})` : ''
       const candidates = db.all<EmailNotificationRow>(
         `SELECT * FROM email_notifications
          WHERE status IN ('queued','retry_scheduled')
            AND attempts < ?
-           AND (next_attempt_at IS NULL OR next_attempt_at <= ?)
+           AND (next_attempt_at IS NULL OR next_attempt_at <= ?)${idFilter}
          ORDER BY (attempted_at IS NULL) DESC, next_attempt_at, attempted_at, id
          LIMIT ?`,
         config.monitor.maxAttempts,
         t,
+        ...(onlyIds ?? []),
         limit,
       )
 

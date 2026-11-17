@@ -6,6 +6,9 @@ import { createDigestEngine, type DigestEngine } from './digests'
 import { createMonitor, type AlertsMonitor } from './monitor'
 import { createGmailClient, type GmailClient, type GmailStatus } from './gmail'
 import { createDiagnostics, type DiagnosticsService } from './diagnostics'
+import { createDailyDigest, type DailyDigestEngine } from './dailyDigest'
+import { createCronRunner, type CronRunner } from './cron'
+import { pruneRateLimits } from './rateLimitDb'
 import { hashToken, issueToken, type TokenPurpose } from './tokens'
 import { randomUUID } from 'node:crypto'
 import { CITIES } from '../../src/data/cities'
@@ -22,6 +25,9 @@ export interface AlertsRuntime {
   emailService: AlertsEmailService
   digestEngine: DigestEngine
   monitor: AlertsMonitor
+  dailyDigest: DailyDigestEngine
+  /** One-shot scheduler pass for serverless hosts (see server/alerts/cron.ts). */
+  cron: CronRunner
   provider: EmailProvider | null
   gmail: GmailClient
   diagnostics: DiagnosticsService
@@ -59,6 +65,7 @@ export interface CreateRuntimeOptions {
     emailService?: AlertsEmailService
     digestEngine?: DigestEngine
     monitor?: AlertsMonitor
+    dailyDigest?: DailyDigestEngine
   }
 }
 
@@ -118,6 +125,19 @@ export function createAlertsRuntime(options: CreateRuntimeOptions, log: (m: stri
       log,
     })
 
+  const dailyDigest =
+    inject.dailyDigest ??
+    createDailyDigest({
+      db,
+      config,
+      emailService,
+      buildUnsubscribeUrl: (subscriberId) => {
+        const token = runtime.issueLinkToken(subscriberId, 'unsubscribe')
+        return `${config.appBaseUrl}/unsubscribe?token=${encodeURIComponent(token)}`
+      },
+      log,
+    })
+
   const gmail = createGmailClient({ db, config, log })
   const diagnostics = createDiagnostics({ db, config, provider, gmail, log })
 
@@ -134,8 +154,21 @@ export function createAlertsRuntime(options: CreateRuntimeOptions, log: (m: stri
     if (auditRetentionMs > 0) {
       db.run(`DELETE FROM audit_log WHERE created_at < ?`, Date.now() - auditRetentionMs)
     }
+    // Shared rate-limit counters only matter for the current window.
+    pruneRateLimits(db, Date.now(), 48 * 60 * 60_000)
   }
   runRetention()
+
+  const cron = createCronRunner({
+    db,
+    config,
+    monitor,
+    digestEngine,
+    emailService,
+    dailyDigest,
+    runRetention,
+    log,
+  })
 
   const runtime: AlertsRuntime = {
     db,
@@ -143,6 +176,8 @@ export function createAlertsRuntime(options: CreateRuntimeOptions, log: (m: stri
     emailService,
     digestEngine,
     monitor,
+    dailyDigest,
+    cron,
     provider,
     gmail,
     diagnostics,
@@ -354,6 +389,33 @@ export function createAlertsRuntime(options: CreateRuntimeOptions, log: (m: stri
               : null,
           providerConfigured: Boolean(provider),
           lastRun,
+        },
+        cron: {
+          secretConfigured: Boolean(config.cronSecret),
+          dailyDigestEnabled: config.dailyDigestEnabled,
+          lastRun: db.get<{
+            job: string
+            started_at: number
+            finished_at: number | null
+            status: string
+            note: string | null
+          }>(
+            `SELECT job, started_at, finished_at, status, note
+             FROM cron_runs ORDER BY started_at DESC LIMIT 1`,
+          ),
+          recent: db.all<{
+            job: string
+            started_at: number
+            finished_at: number | null
+            status: string
+            note: string | null
+          }>(
+            `SELECT job, started_at, finished_at, status, note
+             FROM cron_runs ORDER BY started_at DESC LIMIT 10`,
+          ),
+          dailyDigests: counts(
+            `SELECT COUNT(*) AS n FROM email_notifications WHERE notification_type='daily_digest'`,
+          ),
         },
         subscribers: {
           total: counts(`SELECT COUNT(*) AS n FROM subscribers`),

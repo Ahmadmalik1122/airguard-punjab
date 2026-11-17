@@ -1471,6 +1471,120 @@ Security notice: if this request wasn't yours, ignore this email. AirGuard Punja
 Unsubscribe: ${ctx.unsubscribeUrl}`;
   return { subject: "Verify Your Email \u2014 AirGuard Punjab", html, text };
 }
+function welcomeVerifiedEmail(args) {
+  const { subscriber, manageUrl, ctx } = args;
+  const severity = subscriber.severityLevels.map((level) => level === "critical" ? "critical (very unhealthy)" : "warning (unhealthy)").join(" and ");
+  const body = `
+<tr><td style="padding:0 28px 8px;">
+  ${greeting(subscriber.fullName)}
+  <p style="margin:0 0 12px;font-size:14px;line-height:1.6;color:${TEXT};">
+    Your email address is verified \u2014 <strong>${escapeHtml(subscriber.coverageLabel)}</strong> alerts are now active.
+  </p>
+  <p style="margin:0 0 12px;font-size:13.5px;line-height:1.7;color:${TEXT};">
+    You will receive an email when ${escapeHtml(subscriber.coverageLabel)} crosses your selected
+    threshold${severity ? ` (${escapeHtml(severity)} US AQI)` : ""}, and when air quality improves again${subscriber.recoveryEnabled ? "" : " (recovery emails are currently off)"}. Alerts are confirmed across consecutive hourly CAMS readings, so a single spike will not email you.
+  </p>
+  <p style="margin:0 0 12px;font-size:13.5px;line-height:1.7;color:${TEXT};">
+    Every email includes a one-click unsubscribe link, and this manage link lets you change coverage or
+    preferences at any time.
+  </p>
+</td></tr>
+<tr><td align="center" style="padding:4px 28px 16px;">
+  <a href="${escapeHtml(manageUrl)}" style="display:inline-block;background:${SKY};color:${WHITE};text-decoration:none;font-size:14.5px;font-weight:700;padding:12px 26px;border-radius:9px;">Manage my alerts</a>
+</td></tr>`;
+  const footer = "You are receiving this because you confirmed this address for AirGuard Punjab alerts. No further confirmation is needed.";
+  const html = layout({
+    title: "Your AirGuard alerts are active",
+    preheader: `${subscriber.coverageLabel} alerts are now active.`,
+    bodyHtml: body,
+    footerNote: footer,
+    ctx
+  });
+  const text = `AirGuard Punjab \u2014 Your Alerts Are Active
+
+Hello ${subscriber.fullName},
+
+Your email address is verified. ${subscriber.coverageLabel} alerts are now active.
+
+You will receive an email when ${subscriber.coverageLabel} crosses your selected threshold${severity ? ` (${severity} US AQI)` : ""}, and when air quality improves again${subscriber.recoveryEnabled ? "" : " (recovery emails are currently off)"}.
+
+Manage your alerts: ${manageUrl}
+Unsubscribe: ${ctx.unsubscribeUrl}
+
+Air values come from the CAMS global atmospheric model via Open-Meteo \u2014 model estimates, not ground-station measurements.`;
+  return { subject: "Your AirGuard Punjab alerts are active", html, text };
+}
+function dailyDigestEmail(args) {
+  const { subscriber, entries, dayLabel, ctx } = args;
+  const worst = entries.reduce(
+    (acc, entry) => entry.aqi > acc.aqi ? entry : acc,
+    entries[0]
+  );
+  const worstCategory = categoryLabelFor(worst.aqi);
+  const rows = entries.slice().sort((a, b) => b.aqi - a.aqi).map(
+    (entry) => `
+<tr>
+  <td style="padding:8px 10px;border-bottom:1px solid ${BORDER};font-size:13px;color:${NAVY};font-weight:600;">${escapeHtml(entry.divisionName)}</td>
+  <td align="right" style="padding:8px 10px;border-bottom:1px solid ${BORDER};font-size:13px;color:${TEXT};">${fmtAqi(entry.aqi)}</td>
+  <td style="padding:8px 10px;border-bottom:1px solid ${BORDER};font-size:12px;color:${MUTED};">${escapeHtml(categoryLabelFor(entry.aqi))}</td>
+  <td style="padding:8px 10px;border-bottom:1px solid ${BORDER};font-size:12px;color:${MUTED};">${escapeHtml(entry.primaryPollutant)}</td>
+</tr>`
+  ).join("");
+  const body = `
+<tr><td style="padding:0 28px 10px;">
+  ${greeting(subscriber.fullName)}
+  <p style="margin:0 0 14px;font-size:14px;line-height:1.6;color:${TEXT};">
+    Here is your daily air-quality summary for <strong>${escapeHtml(dayLabel)}</strong>.
+    The worst reading is <strong>${fmtAqi(worst.aqi)} US AQI (${escapeHtml(worstCategory)})</strong>
+    in ${escapeHtml(worst.divisionName)}.
+  </p>
+</td></tr>
+<tr><td style="padding:0 28px 12px;">
+  <table role="presentation" width="100%" cellpadding="0" cellspacing="0" style="background:${SOFT};border:1px solid ${BORDER};border-radius:10px;border-collapse:collapse;">
+    <tr>
+      <th align="left" style="padding:8px 10px;font-size:10.5px;letter-spacing:0.7px;text-transform:uppercase;color:${MUTED};">Division</th>
+      <th align="right" style="padding:8px 10px;font-size:10.5px;letter-spacing:0.7px;text-transform:uppercase;color:${MUTED};">US AQI</th>
+      <th align="left" style="padding:8px 10px;font-size:10.5px;letter-spacing:0.7px;text-transform:uppercase;color:${MUTED};">Category</th>
+      <th align="left" style="padding:8px 10px;font-size:10.5px;letter-spacing:0.7px;text-transform:uppercase;color:${MUTED};">Primary</th>
+    </tr>
+    ${rows}
+  </table>
+</td></tr>
+<tr><td style="padding:0 28px 12px;">
+  <p style="margin:0;font-size:13.5px;line-height:1.6;color:${TEXT};">Today's guidance: ${escapeHtml(adviceFor(worst.aqi))}</p>
+</td></tr>
+<tr><td style="padding:0 28px 12px;">
+  <a href="${escapeHtml(ctx.appBaseUrl ? `${ctx.appBaseUrl}/cities` : "")}" style="display:inline-block;color:${SKY};text-decoration:underline;font-size:13.5px;font-weight:600;">Open the live dashboard</a>
+</td></tr>`;
+  const footer = "Daily digests are sent once per day for the coverage you selected. Alert emails for threshold crossings are separate.";
+  const html = layout({
+    title: "Your daily air-quality digest",
+    preheader: `${escapeHtml(dayLabel)}: worst ${fmtAqi(worst.aqi)} US AQI in ${worst.divisionName}.`,
+    bodyHtml: body,
+    footerNote: footer,
+    ctx
+  });
+  const textLines = entries.slice().sort((a, b) => b.aqi - a.aqi).map(
+    (entry) => `${entry.divisionName} \u2014 ${fmtAqi(entry.aqi)} US AQI (${categoryLabelFor(entry.aqi)}), primary ${entry.primaryPollutant}, observed ${fmtObserved(entry.observedAt)}`
+  );
+  const text = `AirGuard Punjab \u2014 Daily Air-Quality Digest (${dayLabel})
+
+Hello ${subscriber.fullName},
+
+${textLines.join("\n")}
+
+Worst reading: ${fmtAqi(worst.aqi)} US AQI (${worstCategory}) in ${worst.divisionName}.
+Guidance: ${adviceFor(worst.aqi)}
+
+All values are CAMS model estimates via Open-Meteo, not ground-station measurements.
+Dashboard: ${ctx.appBaseUrl || "(configure APP_BASE_URL)"}
+Unsubscribe: ${ctx.unsubscribeUrl}`;
+  return {
+    subject: `Daily Air-Quality Digest \u2014 ${dayLabel} | AirGuard Punjab`,
+    html,
+    text
+  };
+}
 function divisionAlertEmail(args) {
   const { subscriber, event, divisionName: divisionName2, ctx, critical } = args;
   const card = eventCard(event, divisionName2, false);
@@ -2002,6 +2116,26 @@ function createDiagnostics(options) {
     }
     return result.changes;
   }
+  function suppressSubscriber(subscriberId, reason, at) {
+    const deactivated = db.run(
+      `UPDATE subscribers SET is_active=0, updated_at=? WHERE id=? AND is_active=1`,
+      at,
+      subscriberId
+    ).changes;
+    const canceled = db.run(
+      `UPDATE email_notifications
+       SET status='canceled', next_attempt_at=NULL, error_message=?
+       WHERE subscriber_id=? AND status IN ('queued','sending','retry_scheduled')`,
+      `suppressed by provider event: ${reason}`,
+      subscriberId
+    ).changes;
+    if (deactivated > 0 || canceled > 0) {
+      log(
+        `[alerts] subscriber suppressed after provider event "${reason}" (deactivated=${deactivated}, canceled=${canceled})`
+      );
+    }
+    return deactivated;
+  }
   async function searchGmail(test) {
     if (!gmail.status().connected) {
       return { found: false, location: null, unavailable: true };
@@ -2237,6 +2371,19 @@ function createDiagnostics(options) {
       let duplicates = 0;
       let ignored = 0;
       let updatedEmails = 0;
+      let suppressed = 0;
+      const SUPPRESSING_EVENTS = /* @__PURE__ */ new Set([
+        "spam",
+        "complaint",
+        "unsubscribed",
+        "hard_bounce",
+        "hardbounce",
+        "bounce",
+        "blocked",
+        "invalid",
+        "invalid_email",
+        "invalidemail"
+      ]);
       for (const raw of rawEvents) {
         const event = asRecord(raw);
         if (!event) {
@@ -2261,8 +2408,8 @@ function createDiagnostics(options) {
             JSON.stringify(event).slice(0, 4e3),
             receivedAt
           );
-          if (inserted.changes === 0) return { kind: "duplicate", updated: 0 };
-          if (!messageId) return { kind: "ignored", updated: 0 };
+          if (inserted.changes === 0) return { kind: "duplicate", updated: 0, suppressed: 0 };
+          if (!messageId) return { kind: "ignored", updated: 0, suppressed: 0 };
           let status = null;
           if (type === "delivered") status = "delivered";
           else if (type === "hard_bounce" || type === "hardbounce" || type === "bounce")
@@ -2270,39 +2417,107 @@ function createDiagnostics(options) {
           else if (type === "blocked" || type === "invalid" || type === "invalid_email" || type === "invalidemail" || type === "error")
             status = "rejected";
           const eventAt = typeof event.ts === "number" ? event.ts * 1e3 : receivedAt;
-          if (!status) return { kind: "processed", updated: 0 };
-          const updated = updateEmailStatusByMessageId(messageId, status, eventAt);
-          if (status === "delivered") {
-            db.run(
-              `UPDATE delivery_tests
-               SET status=CASE WHEN status IN ('gmail_inbox','gmail_spam') THEN status ELSE 'delivered' END
-               WHERE provider_message_id IN (?, ?, ?)`,
-              messageId,
-              `<${messageId}>`,
-              String(event["message-id"] ?? event.messageId ?? "")
-            );
+          let updated = 0;
+          if (status) {
+            updated = updateEmailStatusByMessageId(messageId, status, eventAt);
+            if (status === "delivered") {
+              db.run(
+                `UPDATE delivery_tests
+                 SET status=CASE WHEN status IN ('gmail_inbox','gmail_spam') THEN status ELSE 'delivered' END
+                 WHERE provider_message_id IN (?, ?, ?)`,
+                messageId,
+                `<${messageId}>`,
+                String(event["message-id"] ?? event.messageId ?? "")
+              );
+            }
           }
-          return { kind: "processed", updated };
+          let suppressedRows = 0;
+          if (SUPPRESSING_EVENTS.has(type)) {
+            const address = typeof event.email === "string" ? event.email.trim().toLowerCase() : "";
+            if (address) {
+              const subscriber = db.get(
+                `SELECT id FROM subscribers WHERE lower(email)=? LIMIT 1`,
+                address
+              );
+              if (subscriber) suppressedRows = suppressSubscriber(subscriber.id, type, receivedAt);
+            }
+          }
+          return { kind: "processed", updated, suppressed: suppressedRows };
         });
         if (outcome.kind === "duplicate") duplicates += 1;
         else {
           processed += 1;
           if (outcome.kind === "ignored") ignored += 1;
           updatedEmails += outcome.updated;
+          suppressed += outcome.suppressed;
         }
       }
       log(
-        `[alerts] brevo webhook: ${processed} processed, ${duplicates} duplicate(s), ${updatedEmails} email row(s) updated`
+        `[alerts] brevo webhook: ${processed} processed, ${duplicates} duplicate(s), ${updatedEmails} email row(s) updated, ${suppressed} subscriber(s) suppressed`
       );
       return {
         received: rawEvents.length,
         processed,
         duplicates,
         ignored,
-        updatedEmails
+        updatedEmails,
+        suppressed
       };
     }
   };
+}
+
+// server/alerts/rateLimitDb.ts
+import { createHash as createHash3 } from "node:crypto";
+function createDbRateLimiter(options) {
+  const db = options.db;
+  const limit = Math.max(1, options.limit);
+  const windowMs = Math.max(1e3, options.windowMs);
+  const now = options.now ?? Date.now;
+  const log = options.log ?? (() => {
+  });
+  return {
+    check(key) {
+      const t = now();
+      const windowStart = Math.floor(t / windowMs) * windowMs;
+      const keyHash = createHash3("sha256").update(key).digest("hex").slice(0, 32);
+      const bucketKey = `${options.namespace}:${keyHash}:${windowStart}`;
+      try {
+        db.run(
+          `INSERT INTO rate_limits (bucket_key, window_start, hits) VALUES (?,?,1)
+           ON CONFLICT(bucket_key) DO UPDATE SET hits = hits + 1`,
+          bucketKey,
+          windowStart
+        );
+        const row = db.get(
+          `SELECT hits FROM rate_limits WHERE bucket_key=?`,
+          bucketKey
+        );
+        const hits = row?.hits ?? 1;
+        const retryAfterSeconds = Math.max(1, Math.ceil((windowStart + windowMs - t) / 1e3));
+        return {
+          allowed: hits <= limit,
+          remaining: Math.max(0, limit - hits),
+          retryAfterSeconds: hits <= limit ? 0 : retryAfterSeconds
+        };
+      } catch (error) {
+        log(
+          `[alerts] shared rate limiter unavailable (${error instanceof Error ? error.message : "unknown"}); falling back to the in-memory limit`
+        );
+        return { allowed: true, remaining: limit, retryAfterSeconds: 0 };
+      }
+    },
+    reset() {
+      try {
+        db.run(`DELETE FROM rate_limits WHERE bucket_key LIKE ?`, `${options.namespace}:%`);
+      } catch {
+      }
+    }
+  };
+}
+function pruneRateLimits(db, now, keepMs) {
+  const cutoff = now - Math.max(6e4, keepMs);
+  return db.run(`DELETE FROM rate_limits WHERE window_start < ?`, cutoff).changes;
 }
 
 // server/alerts/adminSession.ts
@@ -2463,6 +2678,31 @@ function registerAlertRoutes(app2, options) {
   const resendIpLimiter = createRateLimiter({ limit: 10, windowMs: 60 * 6e4 });
   const verifyLimiter = createRateLimiter({ limit: 30, windowMs: 6e4 });
   const linkLimiter = createRateLimiter({ limit: 60, windowMs: 6e4 });
+  const sharedSignupLimiter = createDbRateLimiter({
+    db: runtime.db,
+    namespace: "signup-ip",
+    limit: 8,
+    windowMs: 10 * 6e4
+  });
+  const sharedSignupEmailLimiter = createDbRateLimiter({
+    db: runtime.db,
+    namespace: "signup-email",
+    limit: 5,
+    windowMs: 60 * 6e4
+  });
+  const sharedResendIpLimiter = createDbRateLimiter({
+    db: runtime.db,
+    namespace: "resend-ip",
+    limit: 10,
+    windowMs: 60 * 6e4
+  });
+  const sharedResendEmailLimiter = createDbRateLimiter({
+    db: runtime.db,
+    namespace: "resend-email",
+    limit: 3,
+    windowMs: 60 * 6e4
+  });
+  const log = (message) => console.error(message);
   const config2 = runtime.config;
   const adminSessions = createAdminSessionStore({
     ttlMs: config2.adminSessionTtlMs,
@@ -2529,6 +2769,53 @@ function registerAlertRoutes(app2, options) {
       subscriberId
     ).changes;
   }
+  async function sendVerifiedWelcome(subscriberId) {
+    if (!config2.unsubscribeSecret) return;
+    const already = runtime.db.get(
+      `SELECT id FROM email_notifications
+       WHERE subscriber_id=? AND notification_type='welcome_verified' LIMIT 1`,
+      subscriberId
+    );
+    if (already) return;
+    const row = runtime.db.get(
+      `SELECT full_name, email, coverage_type, selected_division, alert_preferences,
+              is_active, email_verified
+       FROM subscribers WHERE id=?`,
+      subscriberId
+    );
+    if (!row || row.is_active !== 1 || row.email_verified !== 1) return;
+    const prefs = parsePrefs(row.alert_preferences);
+    const manageToken = runtime.issueLinkToken(subscriberId, "manage");
+    const unsubToken = runtime.issueLinkToken(subscriberId, "unsubscribe");
+    const queued = runtime.emailService.enqueue({
+      subscriberId,
+      notificationType: "welcome_verified",
+      template: welcomeVerifiedEmail({
+        subscriber: {
+          fullName: row.full_name,
+          coverageLabel: coverageLabel({
+            coverage_type: row.coverage_type,
+            selected_division: row.selected_division
+          }),
+          severityLevels: prefs.severityLevels,
+          recoveryEnabled: prefs.recoveryEnabled
+        },
+        manageUrl: `${appRoot()}/manage?token=${encodeURIComponent(manageToken)}`,
+        ctx: {
+          appBaseUrl: appRoot(),
+          fromName: config2.fromName,
+          unsubscribeUrl: `${appRoot()}/unsubscribe?token=${encodeURIComponent(unsubToken)}`
+        }
+      }),
+      to: { email: row.email, name: row.full_name },
+      fromName: config2.fromName
+    });
+    await runtime.emailService.processQueue({ onlyIds: [queued.id], limit: 1 }).catch(
+      (error) => log(
+        `[alerts] verified-welcome send failed: ${error instanceof Error ? error.message : "unknown"}`
+      )
+    );
+  }
   router.post("/webhook/brevo", (req, res) => {
     if (!config2.brevoWebhookSecret) {
       return jsonError2(res, 503, "webhook-disabled", "BREVO_WEBHOOK_SECRET is not configured.");
@@ -2552,6 +2839,10 @@ function registerAlertRoutes(app2, options) {
     const decision = signupLimiter.check(clientKey);
     if (!decision.allowed) {
       return jsonError2(res, 429, "rate-limited", `Too many attempts \u2014 try again in ${decision.retryAfterSeconds}s.`, decision.retryAfterSeconds);
+    }
+    const shared = sharedSignupLimiter.check(clientKey);
+    if (!shared.allowed) {
+      return jsonError2(res, 429, "rate-limited", `Too many attempts \u2014 try again in ${shared.retryAfterSeconds}s.`, shared.retryAfterSeconds);
     }
     const parsed = validateSubscribe(req.body ?? {});
     if (!parsed.ok) return jsonError2(res, 400, parsed.code, parsed.message);
@@ -2608,7 +2899,7 @@ function registerAlertRoutes(app2, options) {
         now
       );
     }
-    const maySend = signupEmailLimiter.check(`email:${input.email}`).allowed;
+    const maySend = signupEmailLimiter.check(`email:${input.email}`).allowed && sharedSignupEmailLimiter.check(`email:${input.email}`).allowed;
     if (shouldOnboard && maySend) {
       const issued = runtime.issueVerificationToken(subscriberId);
       cancelSupersededOnboarding(subscriberId);
@@ -2616,15 +2907,14 @@ function registerAlertRoutes(app2, options) {
       const unsubToken = runtime.issueLinkToken(subscriberId, "unsubscribe");
       const ctx = { appBaseUrl: appRoot(), fromName: config2.fromName, unsubscribeUrl: `${appRoot()}/unsubscribe?token=${encodeURIComponent(unsubToken)}` };
       const subscriberRow = { fullName: input.fullName, coverageLabel: coverageLabel({ coverage_type: input.coverageType, selected_division: input.selectedDivision }) };
-      runtime.emailService.enqueue({
+      const queued = runtime.emailService.enqueue({
         subscriberId,
         notificationType: "welcome",
         template: welcomeEmail({ subscriber: subscriberRow, verifyUrl, ctx }),
         to: { email: input.email, name: input.fullName },
         fromName: config2.fromName
       });
-      runtime.emailService.processQueue().catch(() => {
-      });
+      await runtime.emailService.processQueue({ onlyIds: [queued.id], limit: 1 }).catch((error) => log(`[alerts] onboarding send failed: ${error instanceof Error ? error.message : "unknown"}`));
     }
     genericResponse();
   });
@@ -2646,7 +2936,7 @@ function registerAlertRoutes(app2, options) {
     }
     res.json({ ok: true, valid: true });
   });
-  router.post("/verify", (req, res) => {
+  router.post("/verify", async (req, res) => {
     const decision = verifyLimiter.check(`verify:${req.ip ?? "unknown"}`);
     if (!decision.allowed) {
       return jsonError2(res, 429, "rate-limited", `Too many verification attempts \u2014 try again in ${decision.retryAfterSeconds}s.`, decision.retryAfterSeconds);
@@ -2663,6 +2953,13 @@ function registerAlertRoutes(app2, options) {
         message: "This verification link is invalid, already used, or expired. Request a new one from the subscribe form."
       });
     }
+    try {
+      await sendVerifiedWelcome(result.subscriberId);
+    } catch (error) {
+      log(
+        `[alerts] verified-welcome enqueue failed: ${error instanceof Error ? error.message : "unknown"}`
+      );
+    }
     const manageToken = runtime.issueLinkToken(result.subscriberId, "manage");
     const profile = subscriberProfile(result.subscriberId);
     res.json({ ok: true, manageUrl: `${appRoot()}/manage?token=${encodeURIComponent(manageToken)}`, manageToken, profile });
@@ -2671,6 +2968,10 @@ function registerAlertRoutes(app2, options) {
     const ipDecision = resendIpLimiter.check(`resend:${req.ip ?? "unknown"}`);
     if (!ipDecision.allowed) {
       return jsonError2(res, 429, "rate-limited", `Too many requests \u2014 try again in ${ipDecision.retryAfterSeconds}s.`, ipDecision.retryAfterSeconds);
+    }
+    const sharedIpDecision = sharedResendIpLimiter.check(`resend:${req.ip ?? "unknown"}`);
+    if (!sharedIpDecision.allowed) {
+      return jsonError2(res, 429, "rate-limited", `Too many requests \u2014 try again in ${sharedIpDecision.retryAfterSeconds}s.`, sharedIpDecision.retryAfterSeconds);
     }
     const email = asString((req.body ?? {})["email"]).trim().toLowerCase();
     if (!EMAIL_RE.test(email)) return jsonError2(res, 400, "invalid-email", "Please provide a valid email address.");
@@ -2682,12 +2983,13 @@ function registerAlertRoutes(app2, options) {
     const generic = { ok: true, message: "If a matching pending subscription exists, a fresh verification email has been sent." };
     if (found && found.email_verified === 0 && found.is_active === 1 && config2.verificationSecret) {
       const perEmail = resendLimiter.check(`email:${found.id}`);
-      if (perEmail.allowed) {
+      const sharedPerEmail = sharedResendEmailLimiter.check(`email:${found.id}`);
+      if (perEmail.allowed && sharedPerEmail.allowed) {
         const issued = runtime.issueVerificationToken(found.id);
         cancelSupersededOnboarding(found.id);
         const verifyUrl = `${appRoot()}/verify-email?token=${encodeURIComponent(issued.token)}`;
         const unsubToken = runtime.issueLinkToken(found.id, "unsubscribe");
-        runtime.emailService.enqueue({
+        const queued = runtime.emailService.enqueue({
           subscriberId: found.id,
           notificationType: "verify",
           template: verificationEmail({
@@ -2698,8 +3000,7 @@ function registerAlertRoutes(app2, options) {
           to: { email, name: found.full_name },
           fromName: config2.fromName
         });
-        runtime.emailService.processQueue().catch(() => {
-        });
+        await runtime.emailService.processQueue({ onlyIds: [queued.id], limit: 1 }).catch((error) => log(`[alerts] verification resend failed: ${error instanceof Error ? error.message : "unknown"}`));
       }
     }
     res.status(202).json(generic);
@@ -2801,6 +3102,30 @@ function registerAlertRoutes(app2, options) {
     res.setHeader("Cache-Control", "no-store");
     res.json({ ok: true, message: "You are unsubscribed \u2014 no further automated alerts will be sent." });
   });
+  const cronHandler = async (req, res) => {
+    if (!config2.cronSecret) {
+      return jsonError2(res, 503, "cron-disabled", "CRON_SECRET is not configured; the scheduler trigger is disabled.");
+    }
+    const supplied = asString(req.headers.authorization).replace(/^Bearer\s+/i, "").trim() || asString(req.headers["x-cron-secret"]).trim();
+    if (!supplied || !safeEqual(supplied, config2.cronSecret)) {
+      return jsonError2(res, 401, "unauthorized", "Invalid cron secret.");
+    }
+    const body = req.body ?? {};
+    const requested = asString(req.query.job) || asString(body.job) || "tick";
+    if (requested !== "tick" && requested !== "daily") {
+      return jsonError2(res, 400, "invalid-job", 'job must be "tick" or "daily".');
+    }
+    try {
+      const result = await runtime.cron.run(requested);
+      res.setHeader("Cache-Control", "no-store");
+      res.json(result);
+    } catch (error) {
+      log(`[alerts] cron endpoint failed: ${error instanceof Error ? error.message : "unknown"}`);
+      jsonError2(res, 500, "cron-failed", "The scheduler run failed.");
+    }
+  };
+  router.get("/cron", cronHandler);
+  router.post("/cron", cronHandler);
   router.post("/admin/session", (req, res) => {
     if (!config2.adminToken) {
       return jsonError2(res, 503, "admin-not-configured", "Set ADMIN_TOKEN in the backend environment to use the alert admin dashboard.");
@@ -3454,6 +3779,11 @@ function readAlertsConfig(env = process.env) {
       dailyEmailLimit: intFromEnvServer(env.ALERT_DAILY_EMAIL_LIMIT, 300, 1, 1e5)
     },
     schedulerDisabled: boolFromEnv(env.ALERT_SCHEDULER_DISABLED),
+    // `CRON_SECRET` is the name Vercel injects automatically as
+    // `Authorization: Bearer <value>` for cron invocations; the ALERT_-prefixed
+    // name is accepted for other schedulers.
+    cronSecret: env.CRON_SECRET?.trim() || env.ALERT_CRON_SECRET?.trim() || null,
+    dailyDigestEnabled: boolFromEnv(env.ALERT_DAILY_DIGEST_ENABLED),
     testRecipient: env.ALERT_TEST_RECIPIENT?.trim() || env.EMAIL_FROM_ADDRESS?.trim() || "no-reply@airguard-punjab.local",
     testSendEnabled: boolFromEnv(env.ALERT_TEST_SEND_ENABLED),
     brevoWebhookSecret: env.BREVO_WEBHOOK_SECRET?.trim() || null,
@@ -3481,6 +3811,7 @@ function assertSecureProductionConfig(config2, env = process.env) {
   requireSecret("EMAIL_VERIFICATION_TOKEN_SECRET", config2.verificationSecret);
   requireSecret("EMAIL_UNSUBSCRIBE_TOKEN_SECRET", config2.unsubscribeSecret);
   requireSecret("BREVO_WEBHOOK_SECRET", config2.brevoWebhookSecret);
+  if (config2.cronSecret) requireSecret("CRON_SECRET", config2.cronSecret);
   requireSecret("ALERT_PAYLOAD_ENCRYPTION_KEY", config2.payloadEncryptionKey);
   if (config2.gmail.enabled) {
     requireSecret("GMAIL_TOKEN_ENCRYPTION_KEY", config2.gmail.encryptionKey);
@@ -3843,6 +4174,8 @@ function createAlertsEmailService(options) {
     },
     async processQueue(runOptions) {
       const limit = runOptions?.limit ?? 25;
+      const onlyIds = runOptions?.onlyIds;
+      if (onlyIds && onlyIds.length === 0) return stats();
       const recovered = db.run(
         `UPDATE email_notifications
          SET status='queued', attempted_at=NULL, duplicate_risk=1,
@@ -3863,15 +4196,17 @@ function createAlertsEmailService(options) {
       }
       if (!provider) return stats();
       const t = now();
+      const idFilter = onlyIds && onlyIds.length > 0 ? ` AND id IN (${onlyIds.map(() => "?").join(",")})` : "";
       const candidates = db.all(
         `SELECT * FROM email_notifications
          WHERE status IN ('queued','retry_scheduled')
            AND attempts < ?
-           AND (next_attempt_at IS NULL OR next_attempt_at <= ?)
+           AND (next_attempt_at IS NULL OR next_attempt_at <= ?)${idFilter}
          ORDER BY (attempted_at IS NULL) DESC, next_attempt_at, attempted_at, id
          LIMIT ?`,
         config2.monitor.maxAttempts,
         t,
+        ...onlyIds ?? [],
         limit
       );
       if (candidates.length === 0) return stats();
@@ -4140,6 +4475,34 @@ CREATE TABLE IF NOT EXISTS audit_log (
   created_at INTEGER NOT NULL
 );
 CREATE INDEX IF NOT EXISTS idx_audit_created ON audit_log (created_at DESC);
+
+/* Scheduler-trigger support (serverless hosts have no long-running process). */
+CREATE TABLE IF NOT EXISTS cron_runs (
+  id INTEGER PRIMARY KEY AUTOINCREMENT,
+  job TEXT NOT NULL,
+  started_at INTEGER NOT NULL,
+  finished_at INTEGER,
+  status TEXT NOT NULL DEFAULT 'running'
+    CHECK (status IN ('running','success','failed','skipped')),
+  note TEXT
+);
+CREATE INDEX IF NOT EXISTS idx_cron_runs_started ON cron_runs (started_at DESC);
+
+/* Best-effort cross-instance lock so two cron invocations cannot overlap. */
+CREATE TABLE IF NOT EXISTS job_locks (
+  lock_key TEXT PRIMARY KEY,
+  locked_at INTEGER NOT NULL,
+  note TEXT
+);
+
+/* Shared fixed-window counters: in-process limiters reset on every serverless
+   cold start, so the email-sending endpoints also count in the database. */
+CREATE TABLE IF NOT EXISTS rate_limits (
+  bucket_key TEXT PRIMARY KEY,
+  window_start INTEGER NOT NULL,
+  hits INTEGER NOT NULL DEFAULT 0
+);
+CREATE INDEX IF NOT EXISTS idx_rate_limits_window ON rate_limits (window_start);
 `;
 function migrateEmailStatuses(raw, log, beginSql) {
   const row = raw.prepare(`SELECT sql FROM sqlite_master WHERE type='table' AND name='email_notifications'`).get();
@@ -4577,7 +4940,7 @@ function createMonitor(options) {
 import {
   createCipheriv as createCipheriv2,
   createDecipheriv as createDecipheriv2,
-  createHash as createHash3,
+  createHash as createHash4,
   createHmac as createHmac2,
   randomBytes as randomBytes4,
   timingSafeEqual as timingSafeEqual3
@@ -4593,7 +4956,7 @@ function base64url(input) {
 function deriveKey(config2) {
   const material = config2.gmail.encryptionKey?.trim();
   if (!material) return null;
-  return createHash3("sha256").update(material).digest();
+  return createHash4("sha256").update(material).digest();
 }
 function encrypt(plain, key) {
   if (!key) {
@@ -4887,6 +5250,269 @@ function createGmailClient(options) {
   };
 }
 
+// server/alerts/dailyDigest.ts
+import { randomUUID as randomUUID6 } from "node:crypto";
+var PKT_OFFSET_MS = 5 * 60 * 6e4;
+function pktDayKey(ts) {
+  return new Date(ts + PKT_OFFSET_MS).toISOString().slice(0, 10);
+}
+function pktDayLabel(ts) {
+  return new Date(ts).toLocaleDateString("en-GB", {
+    timeZone: "Asia/Karachi",
+    day: "numeric",
+    month: "short",
+    year: "numeric"
+  });
+}
+function createDailyDigest(options) {
+  const db = options.db;
+  const config2 = options.config;
+  const emailService = options.emailService;
+  const now = options.now ?? Date.now;
+  const log = options.log ?? ((m) => console.error(m));
+  const loadDataset = options.loadDataset ?? loadSharedDataset;
+  return {
+    async run() {
+      const at = now();
+      const day = pktDayKey(at);
+      const empty = (note) => ({
+        ok: false,
+        note,
+        day,
+        enqueued: 0,
+        skipped: 0,
+        duplicates: 0,
+        divisionsWithData: 0
+      });
+      if (!config2.dailyDigestEnabled) return empty("daily digest disabled");
+      const superseded = db.run(
+        `UPDATE email_notifications
+         SET status='canceled', next_attempt_at=NULL,
+             error_message='superseded by a newer daily digest'
+         WHERE notification_type='daily_digest'
+           AND status IN ('queued','retry_scheduled')
+           AND digest_id IN (SELECT id FROM digests WHERE digest_fingerprint != ?)`,
+        `daily:${day}`
+      ).changes;
+      if (superseded > 0) {
+        log(`[alerts] daily digest: cancelled ${superseded} stale queued digest email(s)`);
+      }
+      if (config2.emailSendPaused) {
+        return empty("email sending paused");
+      }
+      let dataset;
+      try {
+        dataset = await loadDataset();
+      } catch (error) {
+        const note = `dataset fetch failed: ${error instanceof Error ? error.message : "unknown"}`;
+        log(`[alerts] daily digest: ${note}`);
+        return empty(note);
+      }
+      const dataSource = `${dataset.source.provider} \u2014 ${dataset.source.model}`;
+      const fresh = /* @__PURE__ */ new Map();
+      for (const city of CITIES) {
+        const series = dataset.cities[city.id];
+        const latest = series?.history[series.history.length - 1];
+        if (!latest || !Number.isFinite(latest.aqi)) continue;
+        const age = at - latest.t;
+        if (age < 0 || age > config2.monitor.staleMs) continue;
+        fresh.set(city.id, {
+          divisionId: city.id,
+          divisionName: city.name,
+          aqi: latest.aqi,
+          observedAt: latest.t,
+          primaryPollutant: dominantPollutant(latest).short,
+          dataSource
+        });
+      }
+      if (fresh.size === 0) return empty("no fresh readings");
+      const subscribers = db.all(
+        `SELECT * FROM subscribers WHERE is_active=1 AND email_verified=1 ORDER BY created_at`
+      );
+      const dayLabel = pktDayLabel(at);
+      let enqueued = 0;
+      let skipped = 0;
+      let duplicates = 0;
+      for (const subscriber of subscribers) {
+        const entries = subscriber.coverage_type === "all" ? [...fresh.values()] : [fresh.get(subscriber.selected_division ?? "")].filter(
+          (entry) => Boolean(entry)
+        );
+        if (entries.length === 0) {
+          skipped += 1;
+          continue;
+        }
+        const fingerprint = `daily:${day}`;
+        const existing = db.get(
+          `SELECT id, status FROM digests WHERE subscriber_id=? AND digest_fingerprint=?`,
+          subscriber.id,
+          fingerprint
+        );
+        let digestId = existing?.id ?? randomUUID6();
+        let shouldEnqueue = false;
+        if (!existing) {
+          const inserted = db.run(
+            `INSERT INTO digests (id, subscriber_id, digest_fingerprint, included_event_ids, status, created_at)
+             VALUES (?,?,?,'[]','pending',?)`,
+            digestId,
+            subscriber.id,
+            fingerprint,
+            at
+          );
+          shouldEnqueue = inserted.changes > 0;
+        } else if (existing.status === "failed") {
+          db.run(`UPDATE digests SET status='pending', sent_at=NULL WHERE id=?`, existing.id);
+          digestId = existing.id;
+          shouldEnqueue = true;
+        }
+        if (!shouldEnqueue) {
+          duplicates += 1;
+          continue;
+        }
+        const unsubscribeUrl = options.buildUnsubscribeUrl(subscriber.id);
+        emailService.enqueue({
+          subscriberId: subscriber.id,
+          notificationType: "daily_digest",
+          template: dailyDigestEmail({
+            subscriber: { fullName: subscriber.full_name },
+            entries,
+            dayLabel,
+            ctx: {
+              appBaseUrl: config2.appBaseUrl,
+              fromName: config2.fromName,
+              unsubscribeUrl
+            }
+          }),
+          to: { email: subscriber.email, name: subscriber.full_name },
+          fromName: config2.fromName,
+          digestId
+        });
+        enqueued += 1;
+      }
+      log(
+        `[alerts] daily digest ${day}: ${enqueued} enqueued, ${duplicates} already sent, ${skipped} skipped (no fresh data for their coverage)`
+      );
+      return {
+        ok: true,
+        note: "ok",
+        day,
+        enqueued,
+        skipped,
+        duplicates,
+        divisionsWithData: fresh.size
+      };
+    }
+  };
+}
+
+// server/alerts/cron.ts
+var LOCK_TTL_MS = 10 * 6e4;
+function createCronRunner(options) {
+  const db = options.db;
+  const now = options.now ?? Date.now;
+  const log = options.log ?? ((m) => console.error(m));
+  function acquire(key) {
+    const t = now();
+    const result = db.run(
+      `INSERT INTO job_locks (lock_key, locked_at) VALUES (?,?)
+       ON CONFLICT(lock_key) DO UPDATE SET locked_at=excluded.locked_at
+       WHERE job_locks.locked_at < ?`,
+      key,
+      t,
+      t - LOCK_TTL_MS
+    );
+    return result.changes > 0;
+  }
+  function release(key) {
+    try {
+      db.run(`DELETE FROM job_locks WHERE lock_key=?`, key);
+    } catch {
+    }
+  }
+  return {
+    async run(job = "tick") {
+      const startedAt = now();
+      const runId = db.run(
+        `INSERT INTO cron_runs (job, started_at, status) VALUES (?,?, 'running')`,
+        job,
+        startedAt
+      ).lastInsertRowid;
+      const finish = (result) => {
+        const note = result.note.slice(0, 500);
+        db.run(
+          `UPDATE cron_runs SET finished_at=?, status=?, note=? WHERE id=?`,
+          now(),
+          result.skipped === "locked" ? "skipped" : result.ok ? "success" : "failed",
+          note,
+          runId
+        );
+        return result;
+      };
+      const lockKey = `cron:${job}`;
+      if (!acquire(lockKey)) {
+        log(`[alerts] cron ${job} skipped: previous run still in flight`);
+        return finish({
+          ok: true,
+          job,
+          skipped: "locked",
+          note: "another invocation is still running",
+          durationMs: 0
+        });
+      }
+      try {
+        if (job === "daily") {
+          const daily = await options.dailyDigest.run();
+          const queue2 = await options.emailService.processQueue({ limit: 100 });
+          return finish({
+            ok: daily.ok,
+            job,
+            note: daily.note,
+            daily: {
+              ok: daily.ok,
+              day: daily.day,
+              enqueued: daily.enqueued,
+              duplicates: daily.duplicates,
+              skipped: daily.skipped,
+              divisionsWithData: daily.divisionsWithData
+            },
+            queue: queue2,
+            durationMs: now() - startedAt
+          });
+        }
+        const monitor = await options.monitor.runOnce();
+        options.monitor.housekeeping();
+        const fanout = options.digestEngine.fanout(monitor.newEvents);
+        const queue = await options.emailService.processQueue();
+        options.runRetention?.();
+        return finish({
+          ok: monitor.ok,
+          job,
+          note: monitor.note,
+          monitor: {
+            ok: monitor.ok,
+            newEvents: monitor.newEvents.length,
+            staleDivisions: monitor.staleDivisions.length
+          },
+          fanout,
+          queue,
+          durationMs: now() - startedAt
+        });
+      } catch (error) {
+        const message = error instanceof Error ? error.message : "unknown";
+        log(`[alerts] cron ${job} failed: ${message}`);
+        return finish({
+          ok: false,
+          job,
+          skipped: "failed",
+          note: `cron run failed: ${message}`,
+          durationMs: now() - startedAt
+        });
+      } finally {
+        release(lockKey);
+      }
+    }
+  };
+}
+
 // server/alerts/tokens.ts
 import { createHmac as createHmac3, randomBytes as randomBytes5, timingSafeEqual as timingSafeEqual4 } from "node:crypto";
 function hashToken(token, secret, purpose) {
@@ -4903,7 +5529,7 @@ function issueToken(options) {
 }
 
 // server/alerts/runtime.ts
-import { randomUUID as randomUUID6 } from "node:crypto";
+import { randomUUID as randomUUID7 } from "node:crypto";
 function defaultProvider(config2, log) {
   if (config2.provider !== "brevo" || !config2.emailApiKey) return null;
   return createBrevoProvider({
@@ -4943,6 +5569,16 @@ function createAlertsRuntime(options, log = () => {
     config: config2,
     log
   });
+  const dailyDigest = inject.dailyDigest ?? createDailyDigest({
+    db,
+    config: config2,
+    emailService,
+    buildUnsubscribeUrl: (subscriberId) => {
+      const token = runtime.issueLinkToken(subscriberId, "unsubscribe");
+      return `${config2.appBaseUrl}/unsubscribe?token=${encodeURIComponent(token)}`;
+    },
+    log
+  });
   const gmail = createGmailClient({ db, config: config2, log });
   const diagnostics = createDiagnostics({ db, config: config2, provider, gmail, log });
   const retentionMs = config2.retentionDays * 864e5;
@@ -4955,14 +5591,27 @@ function createAlertsRuntime(options, log = () => {
     if (auditRetentionMs > 0) {
       db.run(`DELETE FROM audit_log WHERE created_at < ?`, Date.now() - auditRetentionMs);
     }
+    pruneRateLimits(db, Date.now(), 48 * 60 * 6e4);
   };
   runRetention();
+  const cron = createCronRunner({
+    db,
+    config: config2,
+    monitor,
+    digestEngine,
+    emailService,
+    dailyDigest,
+    runRetention,
+    log
+  });
   const runtime = {
     db,
     config: config2,
     emailService,
     digestEngine,
     monitor,
+    dailyDigest,
+    cron,
     provider,
     gmail,
     diagnostics,
@@ -4981,7 +5630,7 @@ function createAlertsRuntime(options, log = () => {
       db.run(
         `INSERT INTO security_tokens (id, subscriber_id, token_hash, purpose, expires_at, used_at, created_at)
          VALUES (?,?,?,?,?,NULL,?)`,
-        randomUUID6(),
+        randomUUID7(),
         subscriberId,
         issued.tokenHash,
         purpose,
@@ -5004,7 +5653,7 @@ function createAlertsRuntime(options, log = () => {
       db.run(
         `INSERT INTO security_tokens (id, subscriber_id, token_hash, purpose, expires_at, used_at, created_at)
          VALUES (?,?,?,'verify',?,NULL,?)`,
-        randomUUID6(),
+        randomUUID7(),
         subscriberId,
         issued.tokenHash,
         issued.expiresAt,
@@ -5146,6 +5795,21 @@ function createAlertsRuntime(options, log = () => {
           nextRunAt: schedulerState.lastAttemptAt ? schedulerState.lastAttemptAt + config2.monitor.intervalMs : lastRun?.finished_at ? lastRun.finished_at + config2.monitor.intervalMs : null,
           providerConfigured: Boolean(provider),
           lastRun
+        },
+        cron: {
+          secretConfigured: Boolean(config2.cronSecret),
+          dailyDigestEnabled: config2.dailyDigestEnabled,
+          lastRun: db.get(
+            `SELECT job, started_at, finished_at, status, note
+             FROM cron_runs ORDER BY started_at DESC LIMIT 1`
+          ),
+          recent: db.all(
+            `SELECT job, started_at, finished_at, status, note
+             FROM cron_runs ORDER BY started_at DESC LIMIT 10`
+          ),
+          dailyDigests: counts(
+            `SELECT COUNT(*) AS n FROM email_notifications WHERE notification_type='daily_digest'`
+          )
         },
         subscribers: {
           total: counts(`SELECT COUNT(*) AS n FROM subscribers`),

@@ -8,9 +8,11 @@ import {
   unsubscribeConfirmEmail,
   verificationEmail,
   welcomeEmail,
+  welcomeVerifiedEmail,
 } from './templates'
 import { DiagnosticsError } from './diagnostics'
 import type { AlertsRuntime } from './runtime'
+import { createDbRateLimiter } from './rateLimitDb'
 import {
   ADMIN_CSRF_HEADER,
   ADMIN_SESSION_COOKIE,
@@ -134,9 +136,39 @@ export function registerAlertRoutes(app: { use: (p: string, r: Router) => void }
   // per IP to blunt token-guessing across a large address space.
   const verifyLimiter = createRateLimiter({ limit: 30, windowMs: 60_000 })
   // F-12: manage/unsubscribe tokens are long-lived, so throttle attempts too.
-  // NOTE: limiters are in-process only. Deploy a single API replica, or add a
-  // shared limiter/WAF in front of multiple replicas (see docs/ALERTS.md).
+  // These in-process limiters are backed by shared database counters for the
+  // email-sending endpoints (see below).
   const linkLimiter = createRateLimiter({ limit: 60, windowMs: 60_000 })
+
+  // Serverless deployments get a fresh in-process limiter on every cold start,
+  // so email-sending endpoints also count in the shared database. Both must
+  // allow the request; the in-memory one still works if Turso is unavailable.
+  const sharedSignupLimiter = createDbRateLimiter({
+    db: runtime.db,
+    namespace: 'signup-ip',
+    limit: 8,
+    windowMs: 10 * 60_000,
+  })
+  const sharedSignupEmailLimiter = createDbRateLimiter({
+    db: runtime.db,
+    namespace: 'signup-email',
+    limit: 5,
+    windowMs: 60 * 60_000,
+  })
+  const sharedResendIpLimiter = createDbRateLimiter({
+    db: runtime.db,
+    namespace: 'resend-ip',
+    limit: 10,
+    windowMs: 60 * 60_000,
+  })
+  const sharedResendEmailLimiter = createDbRateLimiter({
+    db: runtime.db,
+    namespace: 'resend-email',
+    limit: 3,
+    windowMs: 60 * 60_000,
+  })
+
+  const log = (message: string) => console.error(message)
 
   const config: AlertsConfig = runtime.config
 
@@ -241,6 +273,74 @@ export function registerAlertRoutes(app: { use: (p: string, r: Router) => void }
     ).changes
   }
 
+  /**
+   * Post-verification welcome ("your alerts are active").
+   *
+   * Exactly one per subscriber: the notification-type check makes a repeated
+   * verify call (or a replayed token that still validates) a no-op. The send is
+   * awaited because the serverless function may freeze as soon as the response
+   * is written.
+   */
+  async function sendVerifiedWelcome(subscriberId: string): Promise<void> {
+    if (!config.unsubscribeSecret) return
+    const already = runtime.db.get<{ id: string }>(
+      `SELECT id FROM email_notifications
+       WHERE subscriber_id=? AND notification_type='welcome_verified' LIMIT 1`,
+      subscriberId,
+    )
+    if (already) return
+
+    const row = runtime.db.get<{
+      full_name: string
+      email: string
+      coverage_type: 'division' | 'all'
+      selected_division: string | null
+      alert_preferences: string
+      is_active: number
+      email_verified: number
+    }>(
+      `SELECT full_name, email, coverage_type, selected_division, alert_preferences,
+              is_active, email_verified
+       FROM subscribers WHERE id=?`,
+      subscriberId,
+    )
+    if (!row || row.is_active !== 1 || row.email_verified !== 1) return
+
+    const prefs = parsePrefs(row.alert_preferences)
+    const manageToken = runtime.issueLinkToken(subscriberId, 'manage')
+    const unsubToken = runtime.issueLinkToken(subscriberId, 'unsubscribe')
+    const queued = runtime.emailService.enqueue({
+      subscriberId,
+      notificationType: 'welcome_verified',
+      template: welcomeVerifiedEmail({
+        subscriber: {
+          fullName: row.full_name,
+          coverageLabel: coverageLabel({
+            coverage_type: row.coverage_type,
+            selected_division: row.selected_division,
+          }),
+          severityLevels: prefs.severityLevels,
+          recoveryEnabled: prefs.recoveryEnabled,
+        },
+        manageUrl: `${appRoot()}/manage?token=${encodeURIComponent(manageToken)}`,
+        ctx: {
+          appBaseUrl: appRoot(),
+          fromName: config.fromName,
+          unsubscribeUrl: `${appRoot()}/unsubscribe?token=${encodeURIComponent(unsubToken)}`,
+        },
+      }),
+      to: { email: row.email, name: row.full_name },
+      fromName: config.fromName,
+    })
+    await runtime.emailService
+      .processQueue({ onlyIds: [queued.id], limit: 1 })
+      .catch((error) =>
+        log(
+          `[alerts] verified-welcome send failed: ${error instanceof Error ? error.message : 'unknown'}`,
+        ),
+      )
+  }
+
   /* --------------------------- delivery webhook --------------------------- */
 
   /**
@@ -280,6 +380,10 @@ export function registerAlertRoutes(app: { use: (p: string, r: Router) => void }
     const decision = signupLimiter.check(clientKey)
     if (!decision.allowed) {
       return jsonError(res, 429, 'rate-limited', `Too many attempts — try again in ${decision.retryAfterSeconds}s.`, decision.retryAfterSeconds)
+    }
+    const shared = sharedSignupLimiter.check(clientKey)
+    if (!shared.allowed) {
+      return jsonError(res, 429, 'rate-limited', `Too many attempts — try again in ${shared.retryAfterSeconds}s.`, shared.retryAfterSeconds)
     }
 
     const parsed = validateSubscribe((req.body ?? {}) as SubscribeBody)
@@ -358,7 +462,9 @@ export function registerAlertRoutes(app: { use: (p: string, r: Router) => void }
     // Suppress outbound mail (but keep the response identical) when this
     // address has exceeded the onboarding throttle. This prevents mailbox
     // flooding without turning the limiter into an oracle.
-    const maySend = signupEmailLimiter.check(`email:${input.email}`).allowed
+    const maySend =
+      signupEmailLimiter.check(`email:${input.email}`).allowed &&
+      sharedSignupEmailLimiter.check(`email:${input.email}`).allowed
     if (shouldOnboard && maySend) {
       const issued = runtime.issueVerificationToken(subscriberId)
       cancelSupersededOnboarding(subscriberId)
@@ -366,14 +472,18 @@ export function registerAlertRoutes(app: { use: (p: string, r: Router) => void }
       const unsubToken = runtime.issueLinkToken(subscriberId, 'unsubscribe')
       const ctx = { appBaseUrl: appRoot(), fromName: config.fromName, unsubscribeUrl: `${appRoot()}/unsubscribe?token=${encodeURIComponent(unsubToken)}` }
       const subscriberRow = { fullName: input.fullName, coverageLabel: coverageLabel({ coverage_type: input.coverageType, selected_division: input.selectedDivision }) }
-      runtime.emailService.enqueue({
+      const queued = runtime.emailService.enqueue({
         subscriberId,
         notificationType: 'welcome',
         template: welcomeEmail({ subscriber: subscriberRow, verifyUrl, ctx }),
         to: { email: input.email, name: input.fullName },
         fromName: config.fromName,
       })
-      runtime.emailService.processQueue().catch(() => {})
+      // Await the send: serverless functions freeze once the response is
+      // returned, so a fire-and-forget drain can silently never run.
+      await runtime.emailService
+        .processQueue({ onlyIds: [queued.id], limit: 1 })
+        .catch((error) => log(`[alerts] onboarding send failed: ${error instanceof Error ? error.message : 'unknown'}`))
     }
 
     genericResponse()
@@ -407,7 +517,7 @@ export function registerAlertRoutes(app: { use: (p: string, r: Router) => void }
   })
 
   /** F-10: explicit, one-time confirmation that activates the subscription. */
-  router.post('/verify', (req: Request, res: Response) => {
+  router.post('/verify', async (req: Request, res: Response) => {
     const decision = verifyLimiter.check(`verify:${req.ip ?? 'unknown'}`)
     if (!decision.allowed) {
       return jsonError(res, 429, 'rate-limited', `Too many verification attempts — try again in ${decision.retryAfterSeconds}s.`, decision.retryAfterSeconds)
@@ -424,6 +534,16 @@ export function registerAlertRoutes(app: { use: (p: string, r: Router) => void }
         message: 'This verification link is invalid, already used, or expired. Request a new one from the subscribe form.',
       })
     }
+    // Verification succeeded: send the "alerts are active" email (once) before
+    // answering, so the function cannot freeze with the job still queued. A
+    // failure here must never undo the successful verification.
+    try {
+      await sendVerifiedWelcome(result.subscriberId)
+    } catch (error) {
+      log(
+        `[alerts] verified-welcome enqueue failed: ${error instanceof Error ? error.message : 'unknown'}`,
+      )
+    }
     // Verified: hand out a manage token so the UI can deep-link to /manage.
     const manageToken = runtime.issueLinkToken(result.subscriberId, 'manage')
     const profile = subscriberProfile(result.subscriberId)
@@ -437,6 +557,10 @@ export function registerAlertRoutes(app: { use: (p: string, r: Router) => void }
     if (!ipDecision.allowed) {
       return jsonError(res, 429, 'rate-limited', `Too many requests — try again in ${ipDecision.retryAfterSeconds}s.`, ipDecision.retryAfterSeconds)
     }
+    const sharedIpDecision = sharedResendIpLimiter.check(`resend:${req.ip ?? 'unknown'}`)
+    if (!sharedIpDecision.allowed) {
+      return jsonError(res, 429, 'rate-limited', `Too many requests — try again in ${sharedIpDecision.retryAfterSeconds}s.`, sharedIpDecision.retryAfterSeconds)
+    }
     const email = asString((req.body ?? {})['email']).trim().toLowerCase()
     if (!EMAIL_RE.test(email)) return jsonError(res, 400, 'invalid-email', 'Please provide a valid email address.')
     const found = runtime.db.get<{ id: string; full_name: string; email_verified: number; is_active: number }>(
@@ -448,12 +572,13 @@ export function registerAlertRoutes(app: { use: (p: string, r: Router) => void }
     const generic = { ok: true, message: 'If a matching pending subscription exists, a fresh verification email has been sent.' }
     if (found && found.email_verified === 0 && found.is_active === 1 && config.verificationSecret) {
       const perEmail = resendLimiter.check(`email:${found.id}`)
-      if (perEmail.allowed) {
+      const sharedPerEmail = sharedResendEmailLimiter.check(`email:${found.id}`)
+      if (perEmail.allowed && sharedPerEmail.allowed) {
         const issued = runtime.issueVerificationToken(found.id)
         cancelSupersededOnboarding(found.id)
         const verifyUrl = `${appRoot()}/verify-email?token=${encodeURIComponent(issued.token)}`
         const unsubToken = runtime.issueLinkToken(found.id, 'unsubscribe')
-        runtime.emailService.enqueue({
+        const queued = runtime.emailService.enqueue({
           subscriberId: found.id,
           notificationType: 'verify',
           template: verificationEmail({
@@ -464,7 +589,9 @@ export function registerAlertRoutes(app: { use: (p: string, r: Router) => void }
           to: { email, name: found.full_name },
           fromName: config.fromName,
         })
-        runtime.emailService.processQueue().catch(() => {})
+        await runtime.emailService
+          .processQueue({ onlyIds: [queued.id], limit: 1 })
+          .catch((error) => log(`[alerts] verification resend failed: ${error instanceof Error ? error.message : 'unknown'}`))
       }
     }
     res.status(202).json(generic)
@@ -579,6 +706,53 @@ export function registerAlertRoutes(app: { use: (p: string, r: Router) => void }
     res.setHeader('Cache-Control', 'no-store')
     res.json({ ok: true, message: 'You are unsubscribed — no further automated alerts will be sent.' })
   })
+
+  /* ------------------------------ scheduler ------------------------------ */
+
+  /**
+   * Scheduler trigger for serverless hosting.
+   *
+   * Vercel functions freeze between requests, so `startScheduler()` cannot run
+   * there. An external scheduler calls this endpoint instead:
+   *   GET/POST /api/alerts/cron            → tick  (monitor + fan-out + queue)
+   *   GET/POST /api/alerts/cron?job=daily  → daily digest + queue
+   *
+   * Auth: `Authorization: Bearer $CRON_SECRET` (Vercel sends this automatically
+   * for its own cron jobs). A custom `x-cron-secret` header is also accepted for
+   * schedulers that cannot set Authorization. Secrets in the query string are
+   * deliberately unsupported because URLs end up in logs.
+   *
+   * Disabled (503) until CRON_SECRET is configured — deploying this code alone
+   * starts nothing.
+   */
+  const cronHandler = async (req: Request, res: Response) => {
+    if (!config.cronSecret) {
+      return jsonError(res, 503, 'cron-disabled', 'CRON_SECRET is not configured; the scheduler trigger is disabled.')
+    }
+    const supplied =
+      asString(req.headers.authorization).replace(/^Bearer\s+/i, '').trim() ||
+      asString(req.headers['x-cron-secret']).trim()
+    if (!supplied || !safeEqual(supplied, config.cronSecret)) {
+      return jsonError(res, 401, 'unauthorized', 'Invalid cron secret.')
+    }
+
+    const body = (req.body ?? {}) as { job?: unknown }
+    const requested = asString(req.query.job) || asString(body.job) || 'tick'
+    if (requested !== 'tick' && requested !== 'daily') {
+      return jsonError(res, 400, 'invalid-job', 'job must be "tick" or "daily".')
+    }
+
+    try {
+      const result = await runtime.cron.run(requested)
+      res.setHeader('Cache-Control', 'no-store')
+      res.json(result)
+    } catch (error) {
+      log(`[alerts] cron endpoint failed: ${error instanceof Error ? error.message : 'unknown'}`)
+      jsonError(res, 500, 'cron-failed', 'The scheduler run failed.')
+    }
+  }
+  router.get('/cron', cronHandler)
+  router.post('/cron', cronHandler)
 
   /* -------------------------------- admin -------------------------------- */
 

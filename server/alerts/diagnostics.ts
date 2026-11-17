@@ -59,6 +59,8 @@ export interface DiagnosticsService {
     duplicates: number
     ignored: number
     updatedEmails: number
+    /** Subscribers deactivated because the provider reported spam/bounce/unsubscribe. */
+    suppressed: number
   }
 }
 
@@ -160,6 +162,41 @@ export function createDiagnostics(options: {
       log(`[alerts] delivery confirmed by provider webhook for email ${row.id}`)
     }
     return result.changes
+  }
+
+  /**
+   * Provider-reported suppression.
+   *
+   * A spam complaint, a hard bounce or a Brevo-side unsubscribe means the
+   * mailbox must never receive another automated alert. Previously those events
+   * were only recorded in `provider_events`, so a complained address kept its
+   * subscription and kept receiving mail — the fastest route to a damaged
+   * sender reputation (and, with a free shared-IP sender, to delivery failures
+   * for every other subscriber).
+   *
+   * Deactivation is idempotent and never deletes anything: the subscriber row
+   * stays for audit, queued mail is cancelled, and a future explicit
+   * re-subscribe (with fresh verification) can reactivate it.
+   */
+  function suppressSubscriber(subscriberId: string, reason: string, at: number): number {
+    const deactivated = db.run(
+      `UPDATE subscribers SET is_active=0, updated_at=? WHERE id=? AND is_active=1`,
+      at,
+      subscriberId,
+    ).changes
+    const canceled = db.run(
+      `UPDATE email_notifications
+       SET status='canceled', next_attempt_at=NULL, error_message=?
+       WHERE subscriber_id=? AND status IN ('queued','sending','retry_scheduled')`,
+      `suppressed by provider event: ${reason}`,
+      subscriberId,
+    ).changes
+    if (deactivated > 0 || canceled > 0) {
+      log(
+        `[alerts] subscriber suppressed after provider event "${reason}" (deactivated=${deactivated}, canceled=${canceled})`,
+      )
+    }
+    return deactivated
   }
 
   async function searchGmail(test: DeliveryTestRow): Promise<{
@@ -441,6 +478,22 @@ export function createDiagnostics(options: {
       let duplicates = 0
       let ignored = 0
       let updatedEmails = 0
+      let suppressed = 0
+
+      // Events that mean "stop emailing this mailbox". `soft_bounce` and
+      // `deferred` are deliberately excluded: they are temporary.
+      const SUPPRESSING_EVENTS = new Set([
+        'spam',
+        'complaint',
+        'unsubscribed',
+        'hard_bounce',
+        'hardbounce',
+        'bounce',
+        'blocked',
+        'invalid',
+        'invalid_email',
+        'invalidemail',
+      ])
 
       for (const raw of rawEvents) {
         const event = asRecord(raw)
@@ -458,8 +511,8 @@ export function createDiagnostics(options: {
         // in one SQLite transaction. If the update fails, the event row rolls
         // back too, so Brevo's retry can process it again instead of losing it.
         const outcome = db.transaction(():
-          | { kind: 'duplicate' | 'ignored'; updated: 0 }
-          | { kind: 'processed'; updated: number } => {
+          | { kind: 'duplicate' | 'ignored'; updated: 0; suppressed: 0 }
+          | { kind: 'processed'; updated: number; suppressed: number } => {
           const inserted = db.run(
             `INSERT OR IGNORE INTO provider_events
                (provider, event_key, message_id, event, email, reason, payload, received_at)
@@ -472,8 +525,8 @@ export function createDiagnostics(options: {
             JSON.stringify(event).slice(0, 4_000),
             receivedAt,
           )
-          if (inserted.changes === 0) return { kind: 'duplicate', updated: 0 }
-          if (!messageId) return { kind: 'ignored', updated: 0 }
+          if (inserted.changes === 0) return { kind: 'duplicate', updated: 0, suppressed: 0 }
+          if (!messageId) return { kind: 'ignored', updated: 0, suppressed: 0 }
 
           let status: EmailStatus | null = null
           if (type === 'delivered') status = 'delivered'
@@ -490,22 +543,38 @@ export function createDiagnostics(options: {
           // opened / clicked / spam / deferred / soft_bounce: recorded, no status downgrade.
 
           const eventAt = typeof event.ts === 'number' ? event.ts * 1_000 : receivedAt
-          if (!status) return { kind: 'processed', updated: 0 }
-
-          const updated = updateEmailStatusByMessageId(messageId, status, eventAt)
-          if (status === 'delivered') {
-            // Stored test message ids keep Brevo's angle brackets; the webhook
-            // value is normalized. Match both forms (and the raw event value).
-            db.run(
-              `UPDATE delivery_tests
-               SET status=CASE WHEN status IN ('gmail_inbox','gmail_spam') THEN status ELSE 'delivered' END
-               WHERE provider_message_id IN (?, ?, ?)`,
-              messageId,
-              `<${messageId}>`,
-              String(event['message-id'] ?? event.messageId ?? ''),
-            )
+          let updated = 0
+          if (status) {
+            updated = updateEmailStatusByMessageId(messageId, status, eventAt)
+            if (status === 'delivered') {
+              // Stored test message ids keep Brevo's angle brackets; the webhook
+              // value is normalized. Match both forms (and the raw event value).
+              db.run(
+                `UPDATE delivery_tests
+                 SET status=CASE WHEN status IN ('gmail_inbox','gmail_spam') THEN status ELSE 'delivered' END
+                 WHERE provider_message_id IN (?, ?, ?)`,
+                messageId,
+                `<${messageId}>`,
+                String(event['message-id'] ?? event.messageId ?? ''),
+              )
+            }
           }
-          return { kind: 'processed', updated }
+
+          // Spam complaints, hard bounces and provider unsubscribes deactivate
+          // the matching subscriber immediately (see suppressSubscriber()).
+          let suppressedRows = 0
+          if (SUPPRESSING_EVENTS.has(type)) {
+            const address = typeof event.email === 'string' ? event.email.trim().toLowerCase() : ''
+            if (address) {
+              const subscriber = db.get<{ id: string }>(
+                `SELECT id FROM subscribers WHERE lower(email)=? LIMIT 1`,
+                address,
+              )
+              if (subscriber) suppressedRows = suppressSubscriber(subscriber.id, type, receivedAt)
+            }
+          }
+
+          return { kind: 'processed', updated, suppressed: suppressedRows }
         })
 
         if (outcome.kind === 'duplicate') duplicates += 1
@@ -513,11 +582,12 @@ export function createDiagnostics(options: {
           processed += 1
           if (outcome.kind === 'ignored') ignored += 1
           updatedEmails += outcome.updated
+          suppressed += outcome.suppressed
         }
       }
 
       log(
-        `[alerts] brevo webhook: ${processed} processed, ${duplicates} duplicate(s), ${updatedEmails} email row(s) updated`,
+        `[alerts] brevo webhook: ${processed} processed, ${duplicates} duplicate(s), ${updatedEmails} email row(s) updated, ${suppressed} subscriber(s) suppressed`,
       )
       return {
         received: rawEvents.length,
@@ -525,6 +595,7 @@ export function createDiagnostics(options: {
         duplicates,
         ignored,
         updatedEmails,
+        suppressed,
       }
     },
   }

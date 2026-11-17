@@ -326,6 +326,78 @@ describe('delivery diagnostics', () => {
     ).toBe('delivered')
     db.close()
   })
+
+  it('suppresses a subscriber after a spam complaint, hard bounce or provider unsubscribe', () => {
+    const db = openAlertsDatabase(':memory:')
+    seedSubscriber(db)
+    seedAcceptedEmail(db, 'suppress@msgid')
+    // A queued second email must be cancelled when the mailbox complains.
+    db.run(
+      `INSERT INTO email_notifications
+         (id, subscriber_id, notification_type, status, attempts, payload)
+       VALUES ('mail-queued','sub-1','division_alert','queued',0,'{}')`,
+    )
+    const runtime = createAlertsRuntime({
+      config: makeAlertsConfig({ provider: 'brevo', emailApiKey: 'test-key' }),
+      inject: { db, provider: null },
+    })
+
+    const result = runtime.diagnostics.handleBrevoWebhook({
+      event: 'spam',
+      'message-id': '<suppress@msgid>',
+      email: 'sub-1@example.com',
+      ts: Math.floor(TEST_NOW / 1000),
+    })
+    expect(result.processed).toBe(1)
+    expect(result.suppressed).toBe(1)
+    expect(
+      db.get<{ is_active: number }>(`SELECT is_active FROM subscribers WHERE id='sub-1'`)
+        ?.is_active,
+    ).toBe(0)
+    expect(
+      db.get<{ status: string }>(
+        `SELECT status FROM email_notifications WHERE id='mail-queued'`,
+      )?.status,
+    ).toBe('canceled')
+
+    // A soft bounce is temporary and must never suppress.
+    db.run(`UPDATE subscribers SET is_active=1 WHERE id='sub-1'`)
+    const soft = runtime.diagnostics.handleBrevoWebhook({
+      event: 'soft_bounce',
+      'message-id': '<suppress@msgid>',
+      email: 'sub-1@example.com',
+      ts: Math.floor(TEST_NOW / 1000) + 60,
+    })
+    expect(soft.suppressed).toBe(0)
+    expect(
+      db.get<{ is_active: number }>(`SELECT is_active FROM subscribers WHERE id='sub-1'`)
+        ?.is_active,
+    ).toBe(1)
+
+    // Brevo-side unsubscribe (link clicked in the provider UI) also suppresses.
+    const unsubscribed = runtime.diagnostics.handleBrevoWebhook({
+      event: 'unsubscribed',
+      'message-id': '<suppress@msgid>',
+      email: 'SUB-1@example.com',
+      ts: Math.floor(TEST_NOW / 1000) + 120,
+    })
+    expect(unsubscribed.suppressed).toBe(1)
+    expect(
+      db.get<{ is_active: number }>(`SELECT is_active FROM subscribers WHERE id='sub-1'`)
+        ?.is_active,
+    ).toBe(0)
+
+    // Replaying the same complaint is a duplicate: no second side effect.
+    const replay = runtime.diagnostics.handleBrevoWebhook({
+      event: 'spam',
+      'message-id': '<suppress@msgid>',
+      email: 'sub-1@example.com',
+      ts: Math.floor(TEST_NOW / 1000),
+    })
+    expect(replay.duplicates).toBe(1)
+    expect(replay.suppressed).toBe(0)
+    db.close()
+  })
 })
 
 describe('gmail oauth client (mocked Google endpoints)', () => {
