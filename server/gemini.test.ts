@@ -109,14 +109,78 @@ describe('generateReply', () => {
   })
 
   it('maps quota responses and keeps the retry hint', async () => {
-    const fetchImpl = (async () =>
-      jsonResponse({ error: { status: 'RESOURCE_EXHAUSTED' } }, 429, {
+    let calls = 0
+    const fetchImpl = (async () => {
+      calls += 1
+      return jsonResponse({ error: { status: 'RESOURCE_EXHAUSTED' } }, 429, {
         'retry-after': '42',
-      })) as typeof fetch
+      })
+    }) as typeof fetch
 
     await expect(
       generateReply({ config: CONFIG, systemInstruction: 'x', messages: MESSAGES, fetchImpl }),
     ).rejects.toMatchObject({ kind: 'quota', retryAfterSeconds: 42, status: 429 })
+    expect(calls).toBe(1)
+  })
+
+  it('retries a transient Gemini 503 and returns the successful answer', async () => {
+    let calls = 0
+    const fetchImpl = (async () => {
+      calls += 1
+      return calls === 1
+        ? jsonResponse({ error: { status: 'UNAVAILABLE' } }, 503)
+        : jsonResponse(SUCCESS)
+    }) as typeof fetch
+
+    const result = await generateReply({
+      config: CONFIG,
+      systemInstruction: 'x',
+      messages: MESSAGES,
+      fetchImpl,
+      retryBaseDelayMs: 0,
+    })
+
+    expect(result.text).toContain('168')
+    expect(calls).toBe(2)
+  })
+
+  it('stops after three persistent transient failures', async () => {
+    let calls = 0
+    const fetchImpl = (async () => {
+      calls += 1
+      return jsonResponse({ error: { status: 'UNAVAILABLE' } }, 503)
+    }) as typeof fetch
+
+    await expect(
+      generateReply({
+        config: CONFIG,
+        systemInstruction: 'x',
+        messages: MESSAGES,
+        fetchImpl,
+        retryBaseDelayMs: 0,
+      }),
+    ).rejects.toMatchObject({ kind: 'upstream', status: 503 })
+    expect(calls).toBe(3)
+  })
+
+  it('retries a transient network failure', async () => {
+    let calls = 0
+    const fetchImpl = (async () => {
+      calls += 1
+      if (calls === 1) throw new TypeError('temporary network failure')
+      return jsonResponse(SUCCESS)
+    }) as typeof fetch
+
+    const result = await generateReply({
+      config: CONFIG,
+      systemInstruction: 'x',
+      messages: MESSAGES,
+      fetchImpl,
+      retryBaseDelayMs: 0,
+    })
+
+    expect(result.text).toContain('168')
+    expect(calls).toBe(2)
   })
 
   it('maps an unknown model to model-unavailable', async () => {

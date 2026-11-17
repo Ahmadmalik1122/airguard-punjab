@@ -750,6 +750,22 @@ var AssistantProviderError = class extends Error {
     this.retryAfterSeconds = options.retryAfterSeconds ?? null;
   }
 };
+var MAX_ATTEMPTS = 3;
+function waitForRetry(ms, signal) {
+  if (signal.aborted) return Promise.reject(new DOMException("Aborted", "AbortError"));
+  return new Promise((resolve, reject) => {
+    const timer = setTimeout(done, Math.max(0, ms));
+    signal.addEventListener("abort", aborted, { once: true });
+    function done() {
+      signal.removeEventListener("abort", aborted);
+      resolve();
+    }
+    function aborted() {
+      clearTimeout(timer);
+      reject(new DOMException("Aborted", "AbortError"));
+    }
+  });
+}
 function parseRetryAfter(header) {
   if (!header) return null;
   const seconds = Number.parseInt(header, 10);
@@ -798,6 +814,7 @@ async function generateReply(options) {
   }
   const fetchImpl = options.fetchImpl ?? fetch;
   const url = `${config2.baseUrl}/v1beta/models/${encodeURIComponent(config2.model)}:generateContent`;
+  const retryBaseDelayMs = options.retryBaseDelayMs ?? 250;
   const controller = new AbortController();
   let timedOut = false;
   const timer = setTimeout(() => {
@@ -807,66 +824,88 @@ async function generateReply(options) {
   const onAbort = () => controller.abort();
   options.signal?.addEventListener("abort", onAbort, { once: true });
   try {
-    let response;
-    try {
-      response = await fetchImpl(url, {
-        method: "POST",
-        headers: {
-          "Content-Type": "application/json",
-          Accept: "application/json",
-          "x-goog-api-key": config2.apiKey
-        },
-        body: JSON.stringify({
-          systemInstruction: { parts: [{ text: systemInstruction }] },
-          contents: messages.map((message) => ({
-            role: message.role === "user" ? "user" : "model",
-            parts: [{ text: message.content }]
-          })),
-          generationConfig: {
-            // Answers are short; a 2048-token ceiling bounds the worst-case
-            // latency and cost without truncating real replies.
-            maxOutputTokens: 2048,
-            ...config2.thinkingBudget !== null && config2.thinkingBudget !== void 0 ? { thinkingConfig: { thinkingBudget: config2.thinkingBudget } } : {}
-          }
-        }),
-        signal: controller.signal
-      });
-    } catch (error) {
-      if (options.signal?.aborted) throw error;
-      if (timedOut) {
-        throw new AssistantProviderError("timeout", "The Gemini request timed out.");
+    const requestBody = JSON.stringify({
+      systemInstruction: { parts: [{ text: systemInstruction }] },
+      contents: messages.map((message) => ({
+        role: message.role === "user" ? "user" : "model",
+        parts: [{ text: message.content }]
+      })),
+      generationConfig: {
+        // Answers are short; a 2048-token ceiling bounds the worst-case
+        // latency and cost without truncating real replies.
+        maxOutputTokens: 2048,
+        ...config2.thinkingBudget !== null && config2.thinkingBudget !== void 0 ? { thinkingConfig: { thinkingBudget: config2.thinkingBudget } } : {}
       }
-      throw new AssistantProviderError("network", "Could not reach the Gemini API.");
-    }
-    if (!response.ok) {
-      let body = "";
+    });
+    for (let attempt = 0; attempt < MAX_ATTEMPTS; attempt += 1) {
+      let response;
       try {
-        body = (await response.text()).slice(0, 2e3);
+        response = await fetchImpl(url, {
+          method: "POST",
+          headers: {
+            "Content-Type": "application/json",
+            Accept: "application/json",
+            "x-goog-api-key": config2.apiKey
+          },
+          body: requestBody,
+          signal: controller.signal
+        });
+      } catch (error) {
+        if (options.signal?.aborted) throw error;
+        if (timedOut) {
+          throw new AssistantProviderError("timeout", "The Gemini request timed out.");
+        }
+        if (attempt + 1 < MAX_ATTEMPTS) {
+          try {
+            await waitForRetry(retryBaseDelayMs * 2 ** attempt, controller.signal);
+          } catch {
+            if (options.signal?.aborted) throw error;
+            if (timedOut) throw new AssistantProviderError("timeout", "The Gemini request timed out.");
+            throw new AssistantProviderError("network", "Could not reach the Gemini API.");
+          }
+          continue;
+        }
+        throw new AssistantProviderError("network", "Could not reach the Gemini API.");
+      }
+      if (!response.ok) {
+        let body = "";
+        try {
+          body = (await response.text()).slice(0, 2e3);
+        } catch {
+          body = "";
+        }
+        const retryAfterSeconds = parseRetryAfter(response.headers.get("retry-after"));
+        if (response.status >= 500 && attempt + 1 < MAX_ATTEMPTS) {
+          const providerDelay = retryAfterSeconds ? retryAfterSeconds * 1e3 : 0;
+          const delayMs = Math.min(2e3, Math.max(retryBaseDelayMs * 2 ** attempt, providerDelay));
+          try {
+            await waitForRetry(delayMs, controller.signal);
+          } catch {
+            if (options.signal?.aborted) throw new DOMException("Aborted", "AbortError");
+            if (timedOut) throw new AssistantProviderError("timeout", "The Gemini request timed out.");
+          }
+          continue;
+        }
+        throw errorForStatus(response.status, body, retryAfterSeconds);
+      }
+      let payload;
+      try {
+        payload = await response.json();
       } catch {
-        body = "";
+        throw new AssistantProviderError("upstream", "The Gemini API returned invalid JSON.");
       }
-      throw errorForStatus(
-        response.status,
-        body,
-        parseRetryAfter(response.headers.get("retry-after"))
-      );
-    }
-    let payload;
-    try {
-      payload = await response.json();
-    } catch {
-      throw new AssistantProviderError("upstream", "The Gemini API returned invalid JSON.");
-    }
-    const text = extractText(payload);
-    if (!text) {
-      const blocked = payload.promptFeedback?.blockReason;
-      const finish = payload.candidates?.[0]?.finishReason;
-      if (blocked || finish === "SAFETY" || finish === "PROHIBITED_CONTENT") {
-        throw new AssistantProviderError("blocked", "The response was blocked by safety filters.");
+      const text = extractText(payload);
+      if (!text) {
+        const blocked = payload.promptFeedback?.blockReason;
+        const finish = payload.candidates?.[0]?.finishReason;
+        if (blocked || finish === "SAFETY" || finish === "PROHIBITED_CONTENT") {
+          throw new AssistantProviderError("blocked", "The response was blocked by safety filters.");
+        }
+        throw new AssistantProviderError("upstream", "The Gemini API returned an empty response.");
       }
-      throw new AssistantProviderError("upstream", "The Gemini API returned an empty response.");
+      return { text, model: config2.model };
     }
-    return { text, model: config2.model };
+    throw new AssistantProviderError("upstream", "The Gemini API returned an error.");
   } finally {
     clearTimeout(timer);
     options.signal?.removeEventListener("abort", onAbort);
