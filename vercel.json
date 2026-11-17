@@ -8,6 +8,12 @@
       "includeFiles": "node_modules/{libsql,@libsql,@neon-rs,detect-libc}/**"
     }
   },
+  "crons": [
+    {
+      "path": "/api/alerts/cron/daily",
+      "schedule": "0 1 * * *"
+    }
+  ],
   "rewrites": [
     { "source": "/api/:path*", "destination": "/api/index?__path=:path*" },
     { "source": "/(.*)", "destination": "/index.html" }

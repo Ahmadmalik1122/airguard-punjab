@@ -3,7 +3,7 @@ import { openAlertsDatabase, type AlertsDatabase } from './db'
 import { createAlertsEmailService } from './emailService'
 import { createDailyDigest, pktDayKey, pktDayLabel } from './dailyDigest'
 import { decryptPayload, derivePayloadKey } from './payloadCrypto'
-import { makeAlertsConfig, makeScenarioDataset, TEST_NOW } from './testing'
+import { HOUR, makeAlertsConfig, makeScenarioDataset, reading, TEST_NOW } from './testing'
 
 /**
  * Daily air-quality digest: one summary per verified, active subscriber per
@@ -46,6 +46,7 @@ function seedSubscriber(
 function makeSystem(
   clock = { now: TEST_NOW },
   overrides: Parameters<typeof makeAlertsConfig>[0] = {},
+  digestOverrides: Partial<Parameters<typeof createDailyDigest>[0]> = {},
 ) {
   const db = openAlertsDatabase(':memory:')
   const config = makeAlertsConfig({ dailyDigestEnabled: true, ...overrides })
@@ -62,8 +63,10 @@ function makeSystem(
     emailService,
     buildUnsubscribeUrl: (id) => `https://airguard.test/unsubscribe?u=${id}`,
     loadDataset: async () => makeScenarioDataset({ multan: [120, 160], lahore: [80, 95] }, clock.now),
+    loadWeather: async () => new Map(),
     now: () => clock.now,
     log: () => {},
+    ...digestOverrides,
   })
   return { db, config, emailService, digest, clock }
 }
@@ -158,6 +161,76 @@ describe('daily digest', () => {
     expect(
       db.get<{ n: number }>(`SELECT COUNT(*) AS n FROM digests WHERE status='pending'`)?.n,
     ).toBe(2)
+    db.close()
+  })
+
+  it('includes PM2.5, yesterday comparison, today forecast and weather', async () => {
+    const clock = { now: TEST_NOW }
+    const { db, digest, config } = makeSystem(clock, {}, {
+      loadDataset: async () => {
+        // 25 hourly readings so the same hour yesterday is still present.
+        const values = new Array<number>(25).fill(140)
+        values[0] = 100
+        values[values.length - 1] = 160
+        const dataset = makeScenarioDataset({ multan: values }, clock.now)
+        dataset.cities.multan.forecast = [
+          { ...reading(clock.now + 2 * HOUR, 180), u: 0.1 },
+          { ...reading(clock.now + 5 * HOUR, 205), u: 0.12 },
+          { ...reading(clock.now + 9 * HOUR, 150), u: 0.14 },
+        ]
+        return dataset
+      },
+      loadWeather: async () =>
+        new Map([
+          [
+            'multan',
+            {
+              temperatureC: 24.5,
+              humidityPct: 61,
+              windKph: 12.3,
+              precipitationMm: 0,
+              at: clock.now,
+              source: 'Open-Meteo forecast model',
+            },
+          ],
+        ]),
+    })
+    const key = derivePayloadKey(config)
+    seedSubscriber(db, {
+      id: 'm',
+      email: 'm@example.com',
+      coverageType: 'division',
+      division: 'multan',
+    })
+
+    const result = await digest.run()
+    expect(result.enqueued).toBe(1)
+
+    const text = payloadText(queued(db)[0].payload, key)
+    expect(text).toContain('PM2.5')
+    expect(text).toContain('µg/m³')
+    expect(text).toContain('▲ 60 vs yesterday (100 US AQI)')
+    expect(text).toContain("Today's forecast peak: 205 US AQI")
+    expect(text).toContain('24.5°C')
+    expect(text).toContain('61% humidity')
+    expect(text).toContain('12.3 km/h wind')
+    expect(text).toContain('0 mm rain')
+    expect(text).toContain('Health advisory')
+    expect(text).toContain('CAMS model estimate')
+    db.close()
+  })
+
+  it('still sends the digest when the weather service is unavailable', async () => {
+    const { db, digest } = makeSystem({ now: TEST_NOW }, {}, {
+      loadWeather: async () => {
+        throw new Error('weather down')
+      },
+    })
+    seedSubscriber(db, { id: 's1', email: 's1@example.com', coverageType: 'all' })
+
+    const result = await digest.run()
+    expect(result.enqueued).toBe(1)
+    expect(queued(db)).toHaveLength(1)
     db.close()
   })
 

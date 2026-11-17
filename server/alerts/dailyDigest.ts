@@ -2,11 +2,13 @@ import { randomUUID } from 'node:crypto'
 import { CITIES } from '../../src/data/cities'
 import type { AirDataset } from '../../src/data/dataset'
 import { dominantPollutant } from '../../src/lib/aqi'
+import type { ForecastPoint } from '../../src/types'
 import { loadSharedDataset } from '../datasetCache'
 import type { AlertsConfig } from './config'
 import type { AlertsDatabase, SubscriberRow } from './db'
 import type { AlertsEmailService } from './emailService'
 import { dailyDigestEmail, type DailyDigestEntry } from './templates'
+import { createWeatherLoader, type WeatherSnapshot } from './weather'
 
 /**
  * Daily air-quality digest.
@@ -26,10 +28,33 @@ import { dailyDigestEmail, type DailyDigestEntry } from './templates'
  */
 
 const PKT_OFFSET_MS = 5 * 60 * 60_000
+const DAY_MS = 86_400_000
+const HOUR_MS = 3_600_000
 
 /** Calendar day in Pakistan Standard Time (UTC+5, no DST). */
 export function pktDayKey(ts: number): string {
   return new Date(ts + PKT_OFFSET_MS).toISOString().slice(0, 10)
+}
+
+/**
+ * Peak AQI forecast for the rest of the Pakistan-time day. Falls back to the
+ * next 12 hours when the day is almost over, so an evening re-run still says
+ * something useful. Returns null when the dataset carries no forecast.
+ */
+function forecastPeak(
+  points: ForecastPoint[],
+  at: number,
+  day: string,
+): { aqi: number; at: number } | null {
+  const endOfDay = Date.parse(`${day}T00:00:00+05:00`) + DAY_MS
+  const usable = (p: ForecastPoint) => Number.isFinite(p.aqi) && p.t >= at
+  let candidates = points.filter((p) => usable(p) && p.t < endOfDay)
+  if (candidates.length === 0) {
+    candidates = points.filter((p) => usable(p) && p.t < at + 12 * HOUR_MS)
+  }
+  if (candidates.length === 0) return null
+  const peak = candidates.reduce((best, p) => (p.aqi > best.aqi ? p : best), candidates[0])
+  return { aqi: peak.aqi, at: peak.t }
 }
 
 export function pktDayLabel(ts: number): string {
@@ -61,6 +86,7 @@ export function createDailyDigest(options: {
   emailService: AlertsEmailService
   buildUnsubscribeUrl: (subscriberId: string) => string
   loadDataset?: () => Promise<AirDataset>
+  loadWeather?: () => Promise<Map<string, WeatherSnapshot>>
   now?: () => number
   log?: (m: string) => void
 }): DailyDigestEngine {
@@ -70,6 +96,7 @@ export function createDailyDigest(options: {
   const now = options.now ?? Date.now
   const log = options.log ?? ((m: string) => console.error(m))
   const loadDataset = options.loadDataset ?? loadSharedDataset
+  const loadWeather = options.loadWeather ?? createWeatherLoader({ now, log })
 
   return {
     async run(): Promise<DailyDigestResult> {
@@ -108,6 +135,10 @@ export function createDailyDigest(options: {
         return empty('email sending paused')
       }
 
+      // Weather is context, never a reason to withhold the report: start it in
+      // parallel and treat any failure as "no weather lines".
+      const weatherPromise = loadWeather().catch(() => new Map<string, WeatherSnapshot>())
+
       let dataset: AirDataset
       try {
         dataset = await loadDataset()
@@ -116,6 +147,7 @@ export function createDailyDigest(options: {
         log(`[alerts] daily digest: ${note}`)
         return empty(note)
       }
+      const weather = await weatherPromise
 
       const dataSource = `${dataset.source.provider} — ${dataset.source.model}`
       const fresh = new Map<string, DailyDigestEntry>()
@@ -125,13 +157,23 @@ export function createDailyDigest(options: {
         if (!latest || !Number.isFinite(latest.aqi)) continue
         const age = at - latest.t
         if (age < 0 || age > config.monitor.staleMs) continue
+
+        // Same hour one day earlier, when the retained history still holds it.
+        const previous = series?.history.find((r) => r.t === latest.t - DAY_MS)
+        const peak = series ? forecastPeak(series.forecast, at, day) : null
+
         fresh.set(city.id, {
           divisionId: city.id,
           divisionName: city.name,
           aqi: latest.aqi,
+          pm25: latest.pm25,
           observedAt: latest.t,
+          previousAqi: previous && Number.isFinite(previous.aqi) ? previous.aqi : null,
+          forecastPeakAqi: peak?.aqi ?? null,
+          forecastPeakAt: peak?.at ?? null,
           primaryPollutant: dominantPollutant(latest).short,
           dataSource,
+          weather: weather.get(city.id) ?? null,
         })
       }
 

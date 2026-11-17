@@ -1,5 +1,6 @@
 import { AQI_CATEGORIES, POLLUTANTS } from '../../src/lib/aqi'
 import type { AlertEventRow } from './db'
+import type { WeatherSnapshot } from './weather'
 
 /**
  * Branded email template system for AirGuard Punjab alerts.
@@ -336,9 +337,76 @@ export interface DailyDigestEntry {
   divisionId: string
   divisionName: string
   aqi: number
+  pm25: number | null
   observedAt: number
+  /** Same hour on the previous day, when the retained history still holds it. */
+  previousAqi: number | null
+  /** Peak forecast AQI for the rest of the Pakistan-time day, when available. */
+  forecastPeakAqi: number | null
+  forecastPeakAt: number | null
   primaryPollutant: string
   dataSource: string
+  weather: WeatherSnapshot | null
+}
+
+function fmtMetric(value: number | null, unit: string, digits = 0): string {
+  if (typeof value !== 'number' || !Number.isFinite(value)) return '—'
+  const rounded = digits > 0 ? Number(value.toFixed(digits)) : Math.round(value)
+  return `${rounded}${unit}`
+}
+
+function fmtHour(ts: number): string {
+  return new Date(ts).toLocaleTimeString('en-GB', {
+    timeZone: 'Asia/Karachi',
+    hour: '2-digit',
+    minute: '2-digit',
+  })
+}
+
+function trendFor(current: number, previous: number | null): { text: string; color: string } {
+  if (previous === null || !Number.isFinite(previous)) {
+    return { text: 'No previous-day reading available for comparison.', color: MUTED }
+  }
+  const delta = Math.round(current - previous)
+  if (delta === 0) {
+    return { text: `Unchanged vs yesterday (${Math.round(previous)} US AQI).`, color: MUTED }
+  }
+  return {
+    text: `${delta > 0 ? '▲' : '▼'} ${Math.abs(delta)} vs yesterday (${Math.round(previous)} US AQI).`,
+    color: delta > 0 ? '#B45309' : '#15803D',
+  }
+}
+
+/** One division card: current reading, PM2.5, yesterday, today's peak, weather. */
+function digestEntryCard(entry: DailyDigestEntry): string {
+  const trend = trendFor(entry.aqi, entry.previousAqi)
+  const weather = entry.weather
+  const weatherText = weather
+    ? `${fmtMetric(weather.temperatureC, '°C', 1)} · ${fmtMetric(weather.humidityPct, '%')} humidity · ${fmtMetric(weather.windKph, ' km/h', 1)} wind · ${fmtMetric(weather.precipitationMm, ' mm', 1)} rain (${fmtHour(weather.at)} PKT)`
+    : 'Weather forecast unavailable for this division right now.'
+  const forecastText =
+    entry.forecastPeakAqi !== null && entry.forecastPeakAt !== null
+      ? `Today's forecast peak: ${fmtAqi(entry.forecastPeakAqi)} US AQI (${categoryLabelFor(entry.forecastPeakAqi)}) near ${fmtHour(entry.forecastPeakAt)} PKT.`
+      : "Today's forecast is not available yet."
+
+  return `
+<table role="presentation" width="100%" cellpadding="0" cellspacing="0" style="margin:0 0 12px;background:${SOFT};border:1px solid ${BORDER};border-radius:10px;border-collapse:collapse;">
+  <tr><td style="padding:12px 16px 2px;">
+    <table role="presentation" width="100%" cellpadding="0" cellspacing="0"><tr>
+      <td style="font-size:14.5px;font-weight:700;color:${NAVY};">${escapeHtml(entry.divisionName)}</td>
+      <td align="right" style="font-size:11px;color:${MUTED};">Observed ${escapeHtml(fmtObserved(entry.observedAt))}</td>
+    </tr></table>
+  </td></tr>
+  <tr><td style="padding:0 16px 3px;">
+    <span style="font-size:26px;font-weight:800;color:${NAVY};">${fmtAqi(entry.aqi)}</span>
+    <span style="font-size:12px;color:${MUTED};"> US AQI · ${escapeHtml(categoryLabelFor(entry.aqi))}</span>
+    <span style="font-size:12.5px;color:${TEXT};"> · PM2.5 <strong>${escapeHtml(fmtMetric(entry.pm25, ' µg/m³', 1))}</strong></span>
+  </td></tr>
+  <tr><td style="padding:0 16px 3px;font-size:12.5px;color:${trend.color};">${escapeHtml(trend.text)}</td></tr>
+  <tr><td style="padding:0 16px 3px;font-size:12.5px;color:${TEXT};">${escapeHtml(forecastText)}</td></tr>
+  <tr><td style="padding:0 16px 3px;font-size:12.5px;color:${TEXT};">${escapeHtml(weatherText)}</td></tr>
+  <tr><td style="padding:2px 16px 12px;font-size:11px;color:${MUTED};line-height:1.6;">Air quality: ${escapeHtml(entry.dataSource)} (CAMS model estimate). Weather: Open-Meteo forecast model.</td></tr>
+</table>`
 }
 
 export function dailyDigestEmail(args: {
@@ -348,50 +416,30 @@ export function dailyDigestEmail(args: {
   ctx: TemplateContext
 }): EmailTemplate {
   const { subscriber, entries, dayLabel, ctx } = args
-  const worst = entries.reduce(
-    (acc, entry) => (entry.aqi > acc.aqi ? entry : acc),
-    entries[0],
-  )
+  const sorted = entries.slice().sort((a, b) => b.aqi - a.aqi)
+  const worst = sorted[0]
   const worstCategory = categoryLabelFor(worst.aqi)
-
-  const rows = entries
-    .slice()
-    .sort((a, b) => b.aqi - a.aqi)
-    .map(
-      (entry) => `
-<tr>
-  <td style="padding:8px 10px;border-bottom:1px solid ${BORDER};font-size:13px;color:${NAVY};font-weight:600;">${escapeHtml(entry.divisionName)}</td>
-  <td align="right" style="padding:8px 10px;border-bottom:1px solid ${BORDER};font-size:13px;color:${TEXT};">${fmtAqi(entry.aqi)}</td>
-  <td style="padding:8px 10px;border-bottom:1px solid ${BORDER};font-size:12px;color:${MUTED};">${escapeHtml(categoryLabelFor(entry.aqi))}</td>
-  <td style="padding:8px 10px;border-bottom:1px solid ${BORDER};font-size:12px;color:${MUTED};">${escapeHtml(entry.primaryPollutant)}</td>
-</tr>`,
-    )
-    .join('')
+  const cards = sorted.map((entry) => digestEntryCard(entry)).join('')
 
   const body = `
 <tr><td style="padding:0 28px 10px;">
   ${greeting(subscriber.fullName)}
   <p style="margin:0 0 14px;font-size:14px;line-height:1.6;color:${TEXT};">
     Here is your daily air-quality summary for <strong>${escapeHtml(dayLabel)}</strong>.
-    The worst reading is <strong>${fmtAqi(worst.aqi)} US AQI (${escapeHtml(worstCategory)})</strong>
+    The worst current reading is <strong>${fmtAqi(worst.aqi)} US AQI (${escapeHtml(worstCategory)})</strong>
     in ${escapeHtml(worst.divisionName)}.
   </p>
 </td></tr>
+<tr><td style="padding:0 28px 0;">${cards}</td></tr>
 <tr><td style="padding:0 28px 12px;">
-  <table role="presentation" width="100%" cellpadding="0" cellspacing="0" style="background:${SOFT};border:1px solid ${BORDER};border-radius:10px;border-collapse:collapse;">
-    <tr>
-      <th align="left" style="padding:8px 10px;font-size:10.5px;letter-spacing:0.7px;text-transform:uppercase;color:${MUTED};">Division</th>
-      <th align="right" style="padding:8px 10px;font-size:10.5px;letter-spacing:0.7px;text-transform:uppercase;color:${MUTED};">US AQI</th>
-      <th align="left" style="padding:8px 10px;font-size:10.5px;letter-spacing:0.7px;text-transform:uppercase;color:${MUTED};">Category</th>
-      <th align="left" style="padding:8px 10px;font-size:10.5px;letter-spacing:0.7px;text-transform:uppercase;color:${MUTED};">Primary</th>
-    </tr>
-    ${rows}
-  </table>
+  <p style="margin:0 0 4px;font-size:10.5px;letter-spacing:0.7px;text-transform:uppercase;color:${MUTED};font-weight:700;">Health advisory</p>
+  <p style="margin:0;font-size:13.5px;line-height:1.6;color:${TEXT};">${escapeHtml(adviceFor(worst.aqi))}</p>
 </td></tr>
 <tr><td style="padding:0 28px 12px;">
-  <p style="margin:0;font-size:13.5px;line-height:1.6;color:${TEXT};">Today's guidance: ${escapeHtml(adviceFor(worst.aqi))}</p>
-</td></tr>
-<tr><td style="padding:0 28px 12px;">
+  <p style="margin:0 0 12px;font-size:11px;line-height:1.6;color:${MUTED};">
+    AQI, PM2.5 and forecast values are CAMS global-model estimates via Open-Meteo — not ground-station measurements.
+    Weather values are an Open-Meteo forecast model. Every value is labelled with the hour it describes (PKT).
+  </p>
   <a href="${escapeHtml(ctx.appBaseUrl ? `${ctx.appBaseUrl}/cities` : '')}" style="display:inline-block;color:${SKY};text-decoration:underline;font-size:13.5px;font-weight:600;">Open the live dashboard</a>
 </td></tr>`
   const footer = 'Daily digests are sent once per day for the coverage you selected. Alert emails for threshold crossings are separate.'
@@ -402,23 +450,32 @@ export function dailyDigestEmail(args: {
     footerNote: footer,
     ctx,
   })
-  const textLines = entries
-    .slice()
-    .sort((a, b) => b.aqi - a.aqi)
-    .map(
-      (entry) =>
-        `${entry.divisionName} — ${fmtAqi(entry.aqi)} US AQI (${categoryLabelFor(entry.aqi)}), primary ${entry.primaryPollutant}, observed ${fmtObserved(entry.observedAt)}`,
-    )
+  const textLines = sorted.map((entry) => {
+    const trend = trendFor(entry.aqi, entry.previousAqi)
+    const snapshot = entry.weather
+    const weatherLine = snapshot
+      ? `Weather: ${fmtMetric(snapshot.temperatureC, '°C', 1)}, ${fmtMetric(snapshot.humidityPct, '%')} humidity, ${fmtMetric(snapshot.windKph, ' km/h', 1)} wind, ${fmtMetric(snapshot.precipitationMm, ' mm', 1)} rain (${fmtHour(snapshot.at)} PKT)`
+      : 'Weather: forecast unavailable'
+    const forecast =
+      entry.forecastPeakAqi !== null && entry.forecastPeakAt !== null
+        ? `Today's forecast peak: ${fmtAqi(entry.forecastPeakAqi)} US AQI near ${fmtHour(entry.forecastPeakAt)} PKT`
+        : "Today's forecast: not available yet"
+    return `${entry.divisionName} — ${fmtAqi(entry.aqi)} US AQI (${categoryLabelFor(entry.aqi)}), PM2.5 ${fmtMetric(entry.pm25, ' µg/m³', 1)}, primary ${entry.primaryPollutant}
+  ${trend.text}
+  ${forecast}
+  ${weatherLine}
+  Observed ${fmtObserved(entry.observedAt)} · ${entry.dataSource} (CAMS model estimate)`
+  })
   const text = `AirGuard Punjab — Daily Air-Quality Digest (${dayLabel})
 
 Hello ${subscriber.fullName},
 
-${textLines.join('\n')}
+${textLines.join('\n\n')}
 
-Worst reading: ${fmtAqi(worst.aqi)} US AQI (${worstCategory}) in ${worst.divisionName}.
-Guidance: ${adviceFor(worst.aqi)}
+Worst current reading: ${fmtAqi(worst.aqi)} US AQI (${worstCategory}) in ${worst.divisionName}.
+Health advisory: ${adviceFor(worst.aqi)}
 
-All values are CAMS model estimates via Open-Meteo, not ground-station measurements.
+AQI, PM2.5 and forecast values are CAMS model estimates via Open-Meteo, not ground-station measurements. Weather is an Open-Meteo forecast model.
 Dashboard: ${ctx.appBaseUrl || '(configure APP_BASE_URL)'}
 Unsubscribe: ${ctx.unsubscribeUrl}`
   return {

@@ -1514,46 +1514,80 @@ Unsubscribe: ${ctx.unsubscribeUrl}
 Air values come from the CAMS global atmospheric model via Open-Meteo \u2014 model estimates, not ground-station measurements.`;
   return { subject: "Your AirGuard Punjab alerts are active", html, text };
 }
+function fmtMetric(value, unit, digits = 0) {
+  if (typeof value !== "number" || !Number.isFinite(value)) return "\u2014";
+  const rounded = digits > 0 ? Number(value.toFixed(digits)) : Math.round(value);
+  return `${rounded}${unit}`;
+}
+function fmtHour(ts) {
+  return new Date(ts).toLocaleTimeString("en-GB", {
+    timeZone: "Asia/Karachi",
+    hour: "2-digit",
+    minute: "2-digit"
+  });
+}
+function trendFor(current, previous) {
+  if (previous === null || !Number.isFinite(previous)) {
+    return { text: "No previous-day reading available for comparison.", color: MUTED };
+  }
+  const delta = Math.round(current - previous);
+  if (delta === 0) {
+    return { text: `Unchanged vs yesterday (${Math.round(previous)} US AQI).`, color: MUTED };
+  }
+  return {
+    text: `${delta > 0 ? "\u25B2" : "\u25BC"} ${Math.abs(delta)} vs yesterday (${Math.round(previous)} US AQI).`,
+    color: delta > 0 ? "#B45309" : "#15803D"
+  };
+}
+function digestEntryCard(entry) {
+  const trend = trendFor(entry.aqi, entry.previousAqi);
+  const weather = entry.weather;
+  const weatherText = weather ? `${fmtMetric(weather.temperatureC, "\xB0C", 1)} \xB7 ${fmtMetric(weather.humidityPct, "%")} humidity \xB7 ${fmtMetric(weather.windKph, " km/h", 1)} wind \xB7 ${fmtMetric(weather.precipitationMm, " mm", 1)} rain (${fmtHour(weather.at)} PKT)` : "Weather forecast unavailable for this division right now.";
+  const forecastText = entry.forecastPeakAqi !== null && entry.forecastPeakAt !== null ? `Today's forecast peak: ${fmtAqi(entry.forecastPeakAqi)} US AQI (${categoryLabelFor(entry.forecastPeakAqi)}) near ${fmtHour(entry.forecastPeakAt)} PKT.` : "Today's forecast is not available yet.";
+  return `
+<table role="presentation" width="100%" cellpadding="0" cellspacing="0" style="margin:0 0 12px;background:${SOFT};border:1px solid ${BORDER};border-radius:10px;border-collapse:collapse;">
+  <tr><td style="padding:12px 16px 2px;">
+    <table role="presentation" width="100%" cellpadding="0" cellspacing="0"><tr>
+      <td style="font-size:14.5px;font-weight:700;color:${NAVY};">${escapeHtml(entry.divisionName)}</td>
+      <td align="right" style="font-size:11px;color:${MUTED};">Observed ${escapeHtml(fmtObserved(entry.observedAt))}</td>
+    </tr></table>
+  </td></tr>
+  <tr><td style="padding:0 16px 3px;">
+    <span style="font-size:26px;font-weight:800;color:${NAVY};">${fmtAqi(entry.aqi)}</span>
+    <span style="font-size:12px;color:${MUTED};"> US AQI \xB7 ${escapeHtml(categoryLabelFor(entry.aqi))}</span>
+    <span style="font-size:12.5px;color:${TEXT};"> \xB7 PM2.5 <strong>${escapeHtml(fmtMetric(entry.pm25, " \xB5g/m\xB3", 1))}</strong></span>
+  </td></tr>
+  <tr><td style="padding:0 16px 3px;font-size:12.5px;color:${trend.color};">${escapeHtml(trend.text)}</td></tr>
+  <tr><td style="padding:0 16px 3px;font-size:12.5px;color:${TEXT};">${escapeHtml(forecastText)}</td></tr>
+  <tr><td style="padding:0 16px 3px;font-size:12.5px;color:${TEXT};">${escapeHtml(weatherText)}</td></tr>
+  <tr><td style="padding:2px 16px 12px;font-size:11px;color:${MUTED};line-height:1.6;">Air quality: ${escapeHtml(entry.dataSource)} (CAMS model estimate). Weather: Open-Meteo forecast model.</td></tr>
+</table>`;
+}
 function dailyDigestEmail(args) {
   const { subscriber, entries, dayLabel, ctx } = args;
-  const worst = entries.reduce(
-    (acc, entry) => entry.aqi > acc.aqi ? entry : acc,
-    entries[0]
-  );
+  const sorted = entries.slice().sort((a, b) => b.aqi - a.aqi);
+  const worst = sorted[0];
   const worstCategory = categoryLabelFor(worst.aqi);
-  const rows = entries.slice().sort((a, b) => b.aqi - a.aqi).map(
-    (entry) => `
-<tr>
-  <td style="padding:8px 10px;border-bottom:1px solid ${BORDER};font-size:13px;color:${NAVY};font-weight:600;">${escapeHtml(entry.divisionName)}</td>
-  <td align="right" style="padding:8px 10px;border-bottom:1px solid ${BORDER};font-size:13px;color:${TEXT};">${fmtAqi(entry.aqi)}</td>
-  <td style="padding:8px 10px;border-bottom:1px solid ${BORDER};font-size:12px;color:${MUTED};">${escapeHtml(categoryLabelFor(entry.aqi))}</td>
-  <td style="padding:8px 10px;border-bottom:1px solid ${BORDER};font-size:12px;color:${MUTED};">${escapeHtml(entry.primaryPollutant)}</td>
-</tr>`
-  ).join("");
+  const cards = sorted.map((entry) => digestEntryCard(entry)).join("");
   const body = `
 <tr><td style="padding:0 28px 10px;">
   ${greeting(subscriber.fullName)}
   <p style="margin:0 0 14px;font-size:14px;line-height:1.6;color:${TEXT};">
     Here is your daily air-quality summary for <strong>${escapeHtml(dayLabel)}</strong>.
-    The worst reading is <strong>${fmtAqi(worst.aqi)} US AQI (${escapeHtml(worstCategory)})</strong>
+    The worst current reading is <strong>${fmtAqi(worst.aqi)} US AQI (${escapeHtml(worstCategory)})</strong>
     in ${escapeHtml(worst.divisionName)}.
   </p>
 </td></tr>
+<tr><td style="padding:0 28px 0;">${cards}</td></tr>
 <tr><td style="padding:0 28px 12px;">
-  <table role="presentation" width="100%" cellpadding="0" cellspacing="0" style="background:${SOFT};border:1px solid ${BORDER};border-radius:10px;border-collapse:collapse;">
-    <tr>
-      <th align="left" style="padding:8px 10px;font-size:10.5px;letter-spacing:0.7px;text-transform:uppercase;color:${MUTED};">Division</th>
-      <th align="right" style="padding:8px 10px;font-size:10.5px;letter-spacing:0.7px;text-transform:uppercase;color:${MUTED};">US AQI</th>
-      <th align="left" style="padding:8px 10px;font-size:10.5px;letter-spacing:0.7px;text-transform:uppercase;color:${MUTED};">Category</th>
-      <th align="left" style="padding:8px 10px;font-size:10.5px;letter-spacing:0.7px;text-transform:uppercase;color:${MUTED};">Primary</th>
-    </tr>
-    ${rows}
-  </table>
+  <p style="margin:0 0 4px;font-size:10.5px;letter-spacing:0.7px;text-transform:uppercase;color:${MUTED};font-weight:700;">Health advisory</p>
+  <p style="margin:0;font-size:13.5px;line-height:1.6;color:${TEXT};">${escapeHtml(adviceFor(worst.aqi))}</p>
 </td></tr>
 <tr><td style="padding:0 28px 12px;">
-  <p style="margin:0;font-size:13.5px;line-height:1.6;color:${TEXT};">Today's guidance: ${escapeHtml(adviceFor(worst.aqi))}</p>
-</td></tr>
-<tr><td style="padding:0 28px 12px;">
+  <p style="margin:0 0 12px;font-size:11px;line-height:1.6;color:${MUTED};">
+    AQI, PM2.5 and forecast values are CAMS global-model estimates via Open-Meteo \u2014 not ground-station measurements.
+    Weather values are an Open-Meteo forecast model. Every value is labelled with the hour it describes (PKT).
+  </p>
   <a href="${escapeHtml(ctx.appBaseUrl ? `${ctx.appBaseUrl}/cities` : "")}" style="display:inline-block;color:${SKY};text-decoration:underline;font-size:13.5px;font-weight:600;">Open the live dashboard</a>
 </td></tr>`;
   const footer = "Daily digests are sent once per day for the coverage you selected. Alert emails for threshold crossings are separate.";
@@ -1564,19 +1598,27 @@ function dailyDigestEmail(args) {
     footerNote: footer,
     ctx
   });
-  const textLines = entries.slice().sort((a, b) => b.aqi - a.aqi).map(
-    (entry) => `${entry.divisionName} \u2014 ${fmtAqi(entry.aqi)} US AQI (${categoryLabelFor(entry.aqi)}), primary ${entry.primaryPollutant}, observed ${fmtObserved(entry.observedAt)}`
-  );
+  const textLines = sorted.map((entry) => {
+    const trend = trendFor(entry.aqi, entry.previousAqi);
+    const snapshot = entry.weather;
+    const weatherLine = snapshot ? `Weather: ${fmtMetric(snapshot.temperatureC, "\xB0C", 1)}, ${fmtMetric(snapshot.humidityPct, "%")} humidity, ${fmtMetric(snapshot.windKph, " km/h", 1)} wind, ${fmtMetric(snapshot.precipitationMm, " mm", 1)} rain (${fmtHour(snapshot.at)} PKT)` : "Weather: forecast unavailable";
+    const forecast = entry.forecastPeakAqi !== null && entry.forecastPeakAt !== null ? `Today's forecast peak: ${fmtAqi(entry.forecastPeakAqi)} US AQI near ${fmtHour(entry.forecastPeakAt)} PKT` : "Today's forecast: not available yet";
+    return `${entry.divisionName} \u2014 ${fmtAqi(entry.aqi)} US AQI (${categoryLabelFor(entry.aqi)}), PM2.5 ${fmtMetric(entry.pm25, " \xB5g/m\xB3", 1)}, primary ${entry.primaryPollutant}
+  ${trend.text}
+  ${forecast}
+  ${weatherLine}
+  Observed ${fmtObserved(entry.observedAt)} \xB7 ${entry.dataSource} (CAMS model estimate)`;
+  });
   const text = `AirGuard Punjab \u2014 Daily Air-Quality Digest (${dayLabel})
 
 Hello ${subscriber.fullName},
 
-${textLines.join("\n")}
+${textLines.join("\n\n")}
 
-Worst reading: ${fmtAqi(worst.aqi)} US AQI (${worstCategory}) in ${worst.divisionName}.
-Guidance: ${adviceFor(worst.aqi)}
+Worst current reading: ${fmtAqi(worst.aqi)} US AQI (${worstCategory}) in ${worst.divisionName}.
+Health advisory: ${adviceFor(worst.aqi)}
 
-All values are CAMS model estimates via Open-Meteo, not ground-station measurements.
+AQI, PM2.5 and forecast values are CAMS model estimates via Open-Meteo, not ground-station measurements. Weather is an Open-Meteo forecast model.
 Dashboard: ${ctx.appBaseUrl || "(configure APP_BASE_URL)"}
 Unsubscribe: ${ctx.unsubscribeUrl}`;
   return {
@@ -5264,9 +5306,115 @@ function createGmailClient(options) {
 
 // server/alerts/dailyDigest.ts
 import { randomUUID as randomUUID6 } from "node:crypto";
+
+// server/alerts/weather.ts
+var ENDPOINT2 = "https://api.open-meteo.com/v1/forecast";
+var REQUEST_TIMEOUT_MS2 = 15e3;
+var CACHE_TTL_MS = 30 * 6e4;
+var SOURCE = "Open-Meteo forecast model";
+var HOURLY_VARIABLES2 = [
+  "temperature_2m",
+  "relative_humidity_2m",
+  "wind_speed_10m",
+  "precipitation"
+];
+function buildWeatherUrl() {
+  const params = new URLSearchParams({
+    latitude: CITIES.map((c) => c.lat).join(","),
+    longitude: CITIES.map((c) => c.lng).join(","),
+    hourly: HOURLY_VARIABLES2.join(","),
+    forecast_days: "2",
+    timeformat: "unixtime",
+    timezone: "UTC",
+    wind_speed_unit: "kmh"
+  });
+  return `${ENDPOINT2}?${params.toString()}`;
+}
+function num2(value) {
+  return typeof value === "number" && Number.isFinite(value) ? value : null;
+}
+function seriesAt2(series, index) {
+  return Array.isArray(series) ? num2(series[index]) : null;
+}
+function parseWeatherPayloads(payloads, at) {
+  const out = /* @__PURE__ */ new Map();
+  CITIES.forEach((city, cityIndex) => {
+    const hourly = payloads[cityIndex]?.hourly;
+    const times = hourly?.time;
+    if (!hourly || !Array.isArray(times) || times.length === 0) return;
+    let index = -1;
+    for (let i = 0; i < times.length; i += 1) {
+      const t = times[i] * 1e3;
+      if (!Number.isFinite(t)) continue;
+      if (t > at) break;
+      index = i;
+    }
+    if (index < 0) index = 0;
+    const slot = times[index] * 1e3;
+    const snapshot = {
+      temperatureC: seriesAt2(hourly.temperature_2m, index),
+      humidityPct: seriesAt2(hourly.relative_humidity_2m, index),
+      windKph: seriesAt2(hourly.wind_speed_10m, index),
+      precipitationMm: seriesAt2(hourly.precipitation, index),
+      at: Number.isFinite(slot) ? slot : at,
+      source: SOURCE
+    };
+    const hasAny = snapshot.temperatureC !== null || snapshot.humidityPct !== null || snapshot.windKph !== null || snapshot.precipitationMm !== null;
+    if (hasAny) out.set(city.id, snapshot);
+  });
+  return out;
+}
+function createWeatherLoader(options = {}) {
+  const fetchImpl = options.fetchImpl ?? fetch;
+  const now = options.now ?? Date.now;
+  const ttlMs = options.ttlMs ?? CACHE_TTL_MS;
+  const log = options.log ?? ((message) => console.error(message));
+  let cached2 = null;
+  return async () => {
+    const at = now();
+    if (cached2 && at - cached2.at >= 0 && at - cached2.at < ttlMs) return cached2.data;
+    try {
+      const response = await fetchImpl(buildWeatherUrl(), {
+        headers: { Accept: "application/json" },
+        signal: AbortSignal.timeout(REQUEST_TIMEOUT_MS2)
+      });
+      if (!response.ok) {
+        throw new Error(`weather API responded with status ${response.status}`);
+      }
+      const json = await response.json();
+      const payloads = Array.isArray(json) ? json : [json];
+      const data = parseWeatherPayloads(payloads, at);
+      if (data.size === 0) {
+        throw new Error("weather API returned no usable hourly values");
+      }
+      cached2 = { at, data };
+      return data;
+    } catch (error) {
+      log(
+        `[alerts] daily digest: weather unavailable (${error instanceof Error ? error.message : "unknown"})`
+      );
+      return /* @__PURE__ */ new Map();
+    }
+  };
+}
+
+// server/alerts/dailyDigest.ts
 var PKT_OFFSET_MS = 5 * 60 * 6e4;
+var DAY_MS = 864e5;
+var HOUR_MS = 36e5;
 function pktDayKey(ts) {
   return new Date(ts + PKT_OFFSET_MS).toISOString().slice(0, 10);
+}
+function forecastPeak(points, at, day) {
+  const endOfDay = Date.parse(`${day}T00:00:00+05:00`) + DAY_MS;
+  const usable = (p) => Number.isFinite(p.aqi) && p.t >= at;
+  let candidates = points.filter((p) => usable(p) && p.t < endOfDay);
+  if (candidates.length === 0) {
+    candidates = points.filter((p) => usable(p) && p.t < at + 12 * HOUR_MS);
+  }
+  if (candidates.length === 0) return null;
+  const peak = candidates.reduce((best, p) => p.aqi > best.aqi ? p : best, candidates[0]);
+  return { aqi: peak.aqi, at: peak.t };
 }
 function pktDayLabel(ts) {
   return new Date(ts).toLocaleDateString("en-GB", {
@@ -5283,6 +5431,7 @@ function createDailyDigest(options) {
   const now = options.now ?? Date.now;
   const log = options.log ?? ((m) => console.error(m));
   const loadDataset = options.loadDataset ?? loadSharedDataset;
+  const loadWeather = options.loadWeather ?? createWeatherLoader({ now, log });
   return {
     async run() {
       const at = now();
@@ -5312,6 +5461,7 @@ function createDailyDigest(options) {
       if (config2.emailSendPaused) {
         return empty("email sending paused");
       }
+      const weatherPromise = loadWeather().catch(() => /* @__PURE__ */ new Map());
       let dataset;
       try {
         dataset = await loadDataset();
@@ -5320,6 +5470,7 @@ function createDailyDigest(options) {
         log(`[alerts] daily digest: ${note}`);
         return empty(note);
       }
+      const weather = await weatherPromise;
       const dataSource = `${dataset.source.provider} \u2014 ${dataset.source.model}`;
       const fresh = /* @__PURE__ */ new Map();
       for (const city of CITIES) {
@@ -5328,13 +5479,20 @@ function createDailyDigest(options) {
         if (!latest || !Number.isFinite(latest.aqi)) continue;
         const age = at - latest.t;
         if (age < 0 || age > config2.monitor.staleMs) continue;
+        const previous = series?.history.find((r) => r.t === latest.t - DAY_MS);
+        const peak = series ? forecastPeak(series.forecast, at, day) : null;
         fresh.set(city.id, {
           divisionId: city.id,
           divisionName: city.name,
           aqi: latest.aqi,
+          pm25: latest.pm25,
           observedAt: latest.t,
+          previousAqi: previous && Number.isFinite(previous.aqi) ? previous.aqi : null,
+          forecastPeakAqi: peak?.aqi ?? null,
+          forecastPeakAt: peak?.at ?? null,
           primaryPollutant: dominantPollutant(latest).short,
-          dataSource
+          dataSource,
+          weather: weather.get(city.id) ?? null
         });
       }
       if (fresh.size === 0) return empty("no fresh readings");
