@@ -12,6 +12,7 @@ import {
 } from './templates'
 import { DiagnosticsError } from './diagnostics'
 import type { AlertsRuntime } from './runtime'
+import type { CronJob } from './cron'
 import { createDbRateLimiter } from './rateLimitDb'
 import {
   ADMIN_CSRF_HEADER,
@@ -724,8 +725,11 @@ export function registerAlertRoutes(app: { use: (p: string, r: Router) => void }
    *
    * Disabled (503) until CRON_SECRET is configured — deploying this code alone
    * starts nothing.
+   *
+   * `/cron/daily` is a path-only alias for `?job=daily` because some schedulers
+   * (including Vercel Cron) are easiest to configure with a plain path.
    */
-  const cronHandler = async (req: Request, res: Response) => {
+  const cronHandler = (forcedJob?: CronJob) => async (req: Request, res: Response) => {
     if (!config.cronSecret) {
       return jsonError(res, 503, 'cron-disabled', 'CRON_SECRET is not configured; the scheduler trigger is disabled.')
     }
@@ -737,7 +741,7 @@ export function registerAlertRoutes(app: { use: (p: string, r: Router) => void }
     }
 
     const body = (req.body ?? {}) as { job?: unknown }
-    const requested = asString(req.query.job) || asString(body.job) || 'tick'
+    const requested = forcedJob ?? (asString(req.query.job) || asString(body.job) || 'tick')
     if (requested !== 'tick' && requested !== 'daily') {
       return jsonError(res, 400, 'invalid-job', 'job must be "tick" or "daily".')
     }
@@ -751,8 +755,10 @@ export function registerAlertRoutes(app: { use: (p: string, r: Router) => void }
       jsonError(res, 500, 'cron-failed', 'The scheduler run failed.')
     }
   }
-  router.get('/cron', cronHandler)
-  router.post('/cron', cronHandler)
+  router.get('/cron', cronHandler())
+  router.post('/cron', cronHandler())
+  router.get('/cron/daily', cronHandler('daily'))
+  router.post('/cron/daily', cronHandler('daily'))
 
   /* -------------------------------- admin -------------------------------- */
 

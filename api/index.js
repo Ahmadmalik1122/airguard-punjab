@@ -3102,7 +3102,7 @@ function registerAlertRoutes(app2, options) {
     res.setHeader("Cache-Control", "no-store");
     res.json({ ok: true, message: "You are unsubscribed \u2014 no further automated alerts will be sent." });
   });
-  const cronHandler = async (req, res) => {
+  const cronHandler = (forcedJob) => async (req, res) => {
     if (!config2.cronSecret) {
       return jsonError2(res, 503, "cron-disabled", "CRON_SECRET is not configured; the scheduler trigger is disabled.");
     }
@@ -3111,7 +3111,7 @@ function registerAlertRoutes(app2, options) {
       return jsonError2(res, 401, "unauthorized", "Invalid cron secret.");
     }
     const body = req.body ?? {};
-    const requested = asString(req.query.job) || asString(body.job) || "tick";
+    const requested = forcedJob ?? (asString(req.query.job) || asString(body.job) || "tick");
     if (requested !== "tick" && requested !== "daily") {
       return jsonError2(res, 400, "invalid-job", 'job must be "tick" or "daily".');
     }
@@ -3124,8 +3124,10 @@ function registerAlertRoutes(app2, options) {
       jsonError2(res, 500, "cron-failed", "The scheduler run failed.");
     }
   };
-  router.get("/cron", cronHandler);
-  router.post("/cron", cronHandler);
+  router.get("/cron", cronHandler());
+  router.post("/cron", cronHandler());
+  router.get("/cron/daily", cronHandler("daily"));
+  router.post("/cron/daily", cronHandler("daily"));
   router.post("/admin/session", (req, res) => {
     if (!config2.adminToken) {
       return jsonError2(res, 503, "admin-not-configured", "Set ADMIN_TOKEN in the backend environment to use the alert admin dashboard.");

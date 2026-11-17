@@ -269,7 +269,15 @@ describe('cron trigger endpoint', () => {
       body: JSON.stringify({ job: 'daily' }),
     })
     expect(header.status).toBe(200)
-    expect(db.get<{ n: number }>(`SELECT COUNT(*) AS n FROM cron_runs`)?.n).toBe(2)
+
+    // Path-only alias, used by schedulers that cannot set a query string.
+    const alias = await fetch(`${url}/api/alerts/cron/daily`, {
+      headers: { Authorization: 'Bearer test-cron-secret' },
+    })
+    expect(alias.status).toBe(200)
+    expect(((await alias.json()) as { job: string }).job).toBe('daily')
+
+    expect(db.get<{ n: number }>(`SELECT COUNT(*) AS n FROM cron_runs`)?.n).toBe(3)
     server.close()
     db.close()
   })

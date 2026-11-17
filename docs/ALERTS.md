@@ -290,7 +290,7 @@ Vercel functions freeze between requests, so `setInterval` cannot drive the
 | Endpoint | Work performed | Recommended cadence |
 | --- | --- | --- |
 | `GET/POST /api/alerts/cron` | monitor → housekeeping → fan-out → queue drain → retention | every 15 min |
-| `GET/POST /api/alerts/cron?job=daily` | daily digest → queue drain | once a day (~09:00 PKT) |
+| `GET/POST /api/alerts/cron?job=daily` (or `/api/alerts/cron/daily`) | daily digest → queue drain | once a day (~09:00 PKT) |
 
 - Authentication: `Authorization: Bearer $CRON_SECRET` (Vercel Cron sends this
   automatically) or a custom `x-cron-secret` header. With `CRON_SECRET` unset
@@ -308,6 +308,29 @@ Vercel functions freeze between requests, so `setInterval` cannot drive the
   surfaced in `/admin/alerts`.
 - The daily digest is skipped entirely while `ALERT_EMAIL_SEND_PAUSED` is set,
   so unpausing later cannot deliver a backlog of stale summaries.
+
+#### Activation checklist (only after explicit approval)
+
+1. Add the environment variables in Vercel → Project → Settings → Environment
+   Variables (Production), then redeploy:
+   - `CRON_SECRET=<48–64 hex chars>` (must be a valid header value)
+   - `ALERT_EMAIL_SEND_PAUSED=0` (releases the queue)
+   - `ALERT_DAILY_DIGEST_ENABLED=1` (only if the daily summary is wanted)
+2. Register the daily job. Vercel Cron on Hobby runs once per day, anywhere in
+   the chosen hour:
+   ```json
+   { "crons": [{ "path": "/api/alerts/cron/daily", "schedule": "0 4 * * *" }] }
+   ```
+   (04:00 UTC = 09:00 PKT.)
+3. Register the 15-minute tick with cron-job.org (free):
+   - URL: `https://<production-domain>/api/alerts/cron`
+   - Schedule: every 15 minutes
+   - Header: `x-cron-secret: <same CRON_SECRET value>`
+4. Confirm in `/admin/alerts` that `cron_runs` shows recent `success` rows and
+   that the first `tick` returns `200`.
+
+Do not add the `crons` array before step 1: without `CRON_SECRET` the endpoint
+returns `503` and nothing runs, which is the safe default.
 
 ### Long-running host
 
@@ -392,8 +415,8 @@ Every layer is tested offline (in-memory DB, injected dataset loader, injected
 provider, fixed clock):
 
 ```powershell
-npx vitest run server/alerts   # 108 alert tests
-npx vitest run                 # whole repo (209 tests)
+npx vitest run server/alerts   # 131 alert tests
+npx vitest run                 # whole repo (210 tests)
 npx tsc --noEmit               # type check
 npm run build                  # production build
 ```
