@@ -1323,6 +1323,11 @@ function parsePollutants(raw) {
     return [];
   }
 }
+function copyableUnsubscribe(ctx) {
+  if (!ctx.unsubscribeUrl.includes("token=")) return "";
+  return `<p style="margin:6px 0 0;font-size:10px;line-height:1.6;color:${MUTED};word-break:break-all;">If the Unsubscribe link does not open, copy this address into your browser:<br/>
+        <span style="font-family:Consolas,'Courier New',monospace;color:${NAVY};">${escapeHtml(ctx.unsubscribeUrl)}</span></p>`;
+}
 function layout(args) {
   const { ctx } = args;
   return `<!doctype html>
@@ -1351,6 +1356,7 @@ function layout(args) {
       <p style="margin:0;">You receive this because you subscribed to AirGuard Punjab alerts.
         <a href="${escapeHtml(ctx.unsubscribeUrl)}" style="color:${NAVY};text-decoration:underline;">Unsubscribe</a> \xB7
         <a href="${escapeHtml(ctx.appBaseUrl || "")}" style="color:${NAVY};text-decoration:underline;">Dashboard</a></p>
+      ${copyableUnsubscribe(ctx)}
     </div>
   </td></tr>
   <tr><td align="center" style="background:${NAVY_DEEP};padding:14px;font-size:10.5px;color:#7D95C0;">AirGuard Punjab \xB7 Air Quality Monitoring &amp; Alert System</td></tr>

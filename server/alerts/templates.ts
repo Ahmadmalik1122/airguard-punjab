@@ -103,6 +103,17 @@ export function parsePollutants(
   }
 }
 
+/**
+ * Brevo rewrites every `href` into a click-tracking URL, so the anchor no longer
+ * carries our token and cannot be copied. Render the raw link as plain text as
+ * well, so it stays readable and copyable in any mail client.
+ */
+function copyableUnsubscribe(ctx: TemplateContext): string {
+  if (!ctx.unsubscribeUrl.includes('token=')) return ''
+  return `<p style="margin:6px 0 0;font-size:10px;line-height:1.6;color:${MUTED};word-break:break-all;">If the Unsubscribe link does not open, copy this address into your browser:<br/>
+        <span style="font-family:Consolas,'Courier New',monospace;color:${NAVY};">${escapeHtml(ctx.unsubscribeUrl)}</span></p>`
+}
+
 function layout(args: { title: string; preheader: string; bodyHtml: string; footerNote: string; ctx: TemplateContext }): string {
   const { ctx } = args
   return `<!doctype html>
@@ -131,6 +142,7 @@ function layout(args: { title: string; preheader: string; bodyHtml: string; foot
       <p style="margin:0;">You receive this because you subscribed to AirGuard Punjab alerts.
         <a href="${escapeHtml(ctx.unsubscribeUrl)}" style="color:${NAVY};text-decoration:underline;">Unsubscribe</a> ·
         <a href="${escapeHtml(ctx.appBaseUrl || '')}" style="color:${NAVY};text-decoration:underline;">Dashboard</a></p>
+      ${copyableUnsubscribe(ctx)}
     </div>
   </td></tr>
   <tr><td align="center" style="background:${NAVY_DEEP};padding:14px;font-size:10.5px;color:#7D95C0;">AirGuard Punjab · Air Quality Monitoring &amp; Alert System</td></tr>
