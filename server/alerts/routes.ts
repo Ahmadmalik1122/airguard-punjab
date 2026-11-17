@@ -671,7 +671,7 @@ export function registerAlertRoutes(app: { use: (p: string, r: Router) => void }
     res.json({ ok: true, profile: subscriberProfile(found.subscriberId) })
   })
 
-  router.post('/unsubscribe', (req: Request, res: Response) => {
+  router.post('/unsubscribe', async (req: Request, res: Response) => {
     const decision = linkLimiter.check(`unsubscribe:${req.ip ?? 'unknown'}`)
     if (!decision.allowed) {
       return jsonError(res, 429, 'rate-limited', `Too many requests — try again in ${decision.retryAfterSeconds}s.`, decision.retryAfterSeconds)
@@ -681,6 +681,10 @@ export function registerAlertRoutes(app: { use: (p: string, r: Router) => void }
     if (!token) return jsonError(res, 400, 'invalid-token', 'An unsubscribe token is required.')
     const found = runtime.lookupToken(token, 'unsubscribe')
     if (!found) return jsonError(res, 403, 'invalid-token', 'This unsubscribe link is invalid or has expired — use the subscribe form again to manage alerts.')
+
+    // Single use: burn the link before deactivating so a later re-subscribe
+    // cannot resurrect every unsubscribe URL ever delivered to this mailbox.
+    runtime.consumeLinkToken(token, 'unsubscribe')
 
     // Immediately stop everything: deactivate, cancel queued notifications.
     runtime.db.run(`UPDATE subscribers SET is_active=0, updated_at=? WHERE id=?`, Date.now(), found.subscriberId)
@@ -694,7 +698,7 @@ export function registerAlertRoutes(app: { use: (p: string, r: Router) => void }
       `SELECT full_name, email, coverage_type, selected_division FROM subscribers WHERE id=?`,
       found.subscriberId,
     )
-    runtime.emailService.enqueue({
+    const queued = runtime.emailService.enqueue({
       subscriberId: found.subscriberId,
       notificationType: 'unsubscribe_confirm',
       template: unsubscribeConfirmEmail({
@@ -704,6 +708,12 @@ export function registerAlertRoutes(app: { use: (p: string, r: Router) => void }
       to: { email: profile?.email ?? '', name: profile?.full_name ?? '' },
       fromName: config.fromName,
     })
+    // Serverless functions freeze once the response is returned, so the
+    // confirmation must be sent inside this request — otherwise it sits in the
+    // queue until the next scheduler tick.
+    await runtime.emailService
+      .processQueue({ onlyIds: [queued.id], limit: 1 })
+      .catch((error) => log(`[alerts] unsubscribe confirmation send failed: ${error instanceof Error ? error.message : 'unknown'}`))
     res.setHeader('Cache-Control', 'no-store')
     res.json({ ok: true, message: 'You are unsubscribed — no further automated alerts will be sent.' })
   })

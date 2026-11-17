@@ -45,6 +45,12 @@ export interface AlertsRuntime {
   consumeVerifyToken(token: string): { subscriberId: string } | null
   /** Looks up an unexpired, non-used token by raw value (manage/unsubscribe). */
   lookupToken(token: string, purpose: TokenPurpose): { subscriberId: string } | null
+  /**
+   * Marks a manage/unsubscribe token as used. Unsubscribe links must be
+   * single-use: without this, re-subscribing the same address would make every
+   * previously delivered unsubscribe link valid again.
+   */
+  consumeLinkToken(token: string, purpose: 'manage' | 'unsubscribe'): boolean
 
   schedulerState: { running: boolean; lastAttemptAt: number | null }
   startScheduler(): void
@@ -298,6 +304,20 @@ export function createAlertsRuntime(options: CreateRuntimeOptions, log: (m: stri
       )
       if (!subscriber?.is_active) return null
       return { subscriberId: row.subscriber_id }
+    },
+
+    consumeLinkToken(token: string, purpose: 'manage' | 'unsubscribe') {
+      const secret = config.unsubscribeSecret
+      if (!secret) return false
+      const hash = hashToken(token, secret, purpose)
+      const result = db.run(
+        `UPDATE security_tokens SET used_at=?
+         WHERE token_hash=? AND purpose=? AND used_at IS NULL`,
+        Date.now(),
+        hash,
+        purpose,
+      )
+      return result.changes > 0
     },
 
     schedulerState,

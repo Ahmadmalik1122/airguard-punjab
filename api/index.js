@@ -3117,7 +3117,7 @@ function registerAlertRoutes(app2, options) {
     res.setHeader("Cache-Control", "no-store");
     res.json({ ok: true, profile: subscriberProfile(found.subscriberId) });
   });
-  router.post("/unsubscribe", (req, res) => {
+  router.post("/unsubscribe", async (req, res) => {
     const decision = linkLimiter.check(`unsubscribe:${req.ip ?? "unknown"}`);
     if (!decision.allowed) {
       return jsonError2(res, 429, "rate-limited", `Too many requests \u2014 try again in ${decision.retryAfterSeconds}s.`, decision.retryAfterSeconds);
@@ -3127,6 +3127,7 @@ function registerAlertRoutes(app2, options) {
     if (!token) return jsonError2(res, 400, "invalid-token", "An unsubscribe token is required.");
     const found = runtime.lookupToken(token, "unsubscribe");
     if (!found) return jsonError2(res, 403, "invalid-token", "This unsubscribe link is invalid or has expired \u2014 use the subscribe form again to manage alerts.");
+    runtime.consumeLinkToken(token, "unsubscribe");
     runtime.db.run(`UPDATE subscribers SET is_active=0, updated_at=? WHERE id=?`, Date.now(), found.subscriberId);
     runtime.db.run(
       `UPDATE email_notifications SET status='canceled', error_message='subscriber unsubscribed'
@@ -3137,7 +3138,7 @@ function registerAlertRoutes(app2, options) {
       `SELECT full_name, email, coverage_type, selected_division FROM subscribers WHERE id=?`,
       found.subscriberId
     );
-    runtime.emailService.enqueue({
+    const queued = runtime.emailService.enqueue({
       subscriberId: found.subscriberId,
       notificationType: "unsubscribe_confirm",
       template: unsubscribeConfirmEmail({
@@ -3147,6 +3148,7 @@ function registerAlertRoutes(app2, options) {
       to: { email: profile?.email ?? "", name: profile?.full_name ?? "" },
       fromName: config2.fromName
     });
+    await runtime.emailService.processQueue({ onlyIds: [queued.id], limit: 1 }).catch((error) => log(`[alerts] unsubscribe confirmation send failed: ${error instanceof Error ? error.message : "unknown"}`));
     res.setHeader("Cache-Control", "no-store");
     res.json({ ok: true, message: "You are unsubscribed \u2014 no further automated alerts will be sent." });
   });
@@ -5893,6 +5895,19 @@ function createAlertsRuntime(options, log = () => {
       );
       if (!subscriber?.is_active) return null;
       return { subscriberId: row.subscriber_id };
+    },
+    consumeLinkToken(token, purpose) {
+      const secret = config2.unsubscribeSecret;
+      if (!secret) return false;
+      const hash = hashToken(token, secret, purpose);
+      const result = db.run(
+        `UPDATE security_tokens SET used_at=?
+         WHERE token_hash=? AND purpose=? AND used_at IS NULL`,
+        Date.now(),
+        hash,
+        purpose
+      );
+      return result.changes > 0;
     },
     schedulerState,
     startScheduler() {
