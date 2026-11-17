@@ -196,7 +196,21 @@ export function createAlertsRuntime(options: CreateRuntimeOptions, log: (m: stri
       const cacheKey = `${subscriberId}:${purpose}`
       const cached = linkTokenCache.get(cacheKey)
       const ttl = config.unsubscribeTtlMs
-      if (cached && cached.expiresAt > Date.now() + 60_000) return cached.raw
+      if (cached && cached.expiresAt > Date.now() + 60_000) {
+        // A route may have consumed/revoked this token since it entered the
+        // cache. Confirm its row is still live before placing it in another
+        // email; otherwise re-subscription could receive a dead link.
+        const cachedHash = hashToken(cached.raw, purposeSecret(config, purpose), purpose)
+        const live = db.get<{ live: number }>(
+          `SELECT 1 AS live FROM security_tokens
+           WHERE token_hash=? AND purpose=? AND used_at IS NULL AND expires_at>?`,
+          cachedHash,
+          purpose,
+          Date.now(),
+        )
+        if (live?.live === 1) return cached.raw
+        linkTokenCache.delete(cacheKey)
+      }
       const issued = issueToken({ secret: purposeSecret(config, purpose), purpose, ttlMs: ttl })
       const now = Date.now()
       // Do NOT delete previously issued tokens here. Another instance (or a

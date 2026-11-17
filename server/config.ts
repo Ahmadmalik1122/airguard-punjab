@@ -9,7 +9,7 @@
 export interface AssistantConfig {
   /** Server-only secret. `null` means the assistant is not configured. */
   apiKey: string | null
-  /** Gemini model id, e.g. `gemini-3.5-flash` (free-tier Flash model). */
+  /** Gemini model id, e.g. `gemini-2.5-flash` (free-tier Flash model). */
   model: string
   /** Gemini REST base URL. Overridable for tests or a compatible proxy. */
   baseUrl: string
@@ -26,7 +26,11 @@ export interface AssistantConfig {
   thinkingBudget?: number | null
 }
 
-const DEFAULT_MODEL = 'gemini-3.5-flash'
+// The newer 3.5 Flash model is available to the project key, but its observed
+// response latency can exceed the server's 45-second request budget even for a
+// three-word answer. 2.5 Flash is stable on the free tier and responds in about
+// one second for the same probe, so it is the safe production default.
+const DEFAULT_MODEL = 'gemini-2.5-flash'
 const DEFAULT_BASE_URL = 'https://generativelanguage.googleapis.com'
 
 function intFromEnv(value: string | undefined, fallback: number, min: number, max: number): number {

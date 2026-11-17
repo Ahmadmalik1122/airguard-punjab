@@ -28,7 +28,7 @@ Gemini-backed assistant that answers from that same live data.
 - **Tailwind CSS v4** with a token-based design system (semantic colors, light/dark themes)
 - **Express 5** backend (TypeScript, run with `tsx`) for the AirGuard AI endpoint
 - **SQLite (`node:sqlite`) + Brevo** for persistent opt-in email alerts and delivery diagnostics
-- **Google Gemini Developer API** (`gemini-3.5-flash` by default, configurable)
+- **Google Gemini Developer API** (`gemini-2.5-flash` by default, configurable)
 - **Recharts** for data visualization
 - **Leaflet** with standard OpenStreetMap tiles for the interactive Punjab map
 - **Lucide React** iconography
@@ -98,7 +98,7 @@ Copy [`.env.example`](.env.example) to `.env`. `.env` is git-ignored; never comm
 | Variable | Required | Purpose |
 | --- | --- | --- |
 | `GEMINI_API_KEY` | **Yes, for the assistant** | Server-only Gemini Developer API key from [Google AI Studio](https://aistudio.google.com/app/apikey). Without it the widget stays visible but reports that the assistant is not configured. |
-| `GEMINI_MODEL` | No | Gemini model id. Default `gemini-3.5-flash` (free-tier Flash model). `gemini-3.8-flash` can be selected when available. Any text model that supports `generateContent` works. |
+| `GEMINI_MODEL` | No | Gemini model id. Default `gemini-2.5-flash` (free-tier Flash model). Any text model that supports `generateContent` works, but should be latency-tested before production use. |
 | `GEMINI_THINKING_BUDGET` | No | Optional Gemini thinking budget. `0` disables thinking for faster answers; omit to use the model default. |
 | `GEMINI_API_BASE` | No | Gemini REST base URL (default `https://generativelanguage.googleapis.com`). Useful for a proxy or tests. |
 | `GEMINI_TIMEOUT_MS` | No | Per-request Gemini timeout, default `45000` (3–90 s). |

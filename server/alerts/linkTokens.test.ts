@@ -63,6 +63,20 @@ describe('unsubscribe/manage link tokens', () => {
     expect(runtime.lookupToken(first, 'manage')).toBeNull()
   })
 
+  it('does not reuse a consumed token from the in-memory cache', () => {
+    const db = openAlertsDatabase(':memory:')
+    seedSubscriber(db)
+    const runtime = makeRuntime(db)
+
+    const oldToken = runtime.issueLinkToken('sub-1', 'unsubscribe')
+    expect(runtime.consumeLinkToken(oldToken, 'unsubscribe')).toBe(true)
+
+    const freshToken = runtime.issueLinkToken('sub-1', 'unsubscribe')
+    expect(freshToken).not.toBe(oldToken)
+    expect(runtime.lookupToken(oldToken, 'unsubscribe')).toBeNull()
+    expect(runtime.lookupToken(freshToken, 'unsubscribe')).toEqual({ subscriberId: 'sub-1' })
+  })
+
   it('stops honouring a link once its row expires', () => {
     const db = openAlertsDatabase(':memory:')
     seedSubscriber(db)

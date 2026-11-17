@@ -425,11 +425,23 @@ export function registerAlertRoutes(app: { use: (p: string, r: Router) => void }
         // caller receives the identical generic response as a fresh signup.
         shouldOnboard = false
       } else {
-        // Update an unverified (or previously unsubscribed) record on re-subscribe.
+        // Re-subscription is fresh consent, not automatic restoration. A
+        // previously unsubscribed/provider-suppressed mailbox must verify
+        // again before it can receive alerts or daily reports. Revoke every
+        // old capability link so links from old email cannot spring back to
+        // life once the pending record becomes active for verification.
+        if (existing.isActive === 0 || existing.emailVerified === 1) {
+          runtime.db.run(
+            `UPDATE security_tokens SET used_at=?
+             WHERE subscriber_id=? AND purpose IN ('manage','unsubscribe') AND used_at IS NULL`,
+            now,
+            subscriberId,
+          )
+        }
         runtime.db.run(
           `UPDATE subscribers
            SET full_name=?, coverage_type=?, selected_division=?, alert_preferences=?,
-               is_active=1, consent_accepted_at=?, updated_at=?
+                email_verified=0, is_active=1, consent_accepted_at=?, updated_at=?
            WHERE id=?`,
           input.fullName,
           input.coverageType,

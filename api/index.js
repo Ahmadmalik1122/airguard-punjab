@@ -1162,7 +1162,7 @@ async function answerChat(request, deps) {
 }
 
 // server/config.ts
-var DEFAULT_MODEL = "gemini-3.5-flash";
+var DEFAULT_MODEL = "gemini-2.5-flash";
 var DEFAULT_BASE_URL = "https://generativelanguage.googleapis.com";
 function intFromEnv(value, fallback, min, max) {
   const parsed = Number.parseInt(value ?? "", 10);
@@ -2914,10 +2914,18 @@ function registerAlertRoutes(app2, options) {
       if (existing.emailVerified === 1 && existing.isActive === 1) {
         shouldOnboard = false;
       } else {
+        if (existing.isActive === 0 || existing.emailVerified === 1) {
+          runtime.db.run(
+            `UPDATE security_tokens SET used_at=?
+             WHERE subscriber_id=? AND purpose IN ('manage','unsubscribe') AND used_at IS NULL`,
+            now,
+            subscriberId
+          );
+        }
         runtime.db.run(
           `UPDATE subscribers
            SET full_name=?, coverage_type=?, selected_division=?, alert_preferences=?,
-               is_active=1, consent_accepted_at=?, updated_at=?
+                email_verified=0, is_active=1, consent_accepted_at=?, updated_at=?
            WHERE id=?`,
           input.fullName,
           input.coverageType,
@@ -5799,7 +5807,18 @@ function createAlertsRuntime(options, log = () => {
       const cacheKey = `${subscriberId}:${purpose}`;
       const cached2 = linkTokenCache.get(cacheKey);
       const ttl = config2.unsubscribeTtlMs;
-      if (cached2 && cached2.expiresAt > Date.now() + 6e4) return cached2.raw;
+      if (cached2 && cached2.expiresAt > Date.now() + 6e4) {
+        const cachedHash = hashToken(cached2.raw, purposeSecret(config2, purpose), purpose);
+        const live = db.get(
+          `SELECT 1 AS live FROM security_tokens
+           WHERE token_hash=? AND purpose=? AND used_at IS NULL AND expires_at>?`,
+          cachedHash,
+          purpose,
+          Date.now()
+        );
+        if (live?.live === 1) return cached2.raw;
+        linkTokenCache.delete(cacheKey);
+      }
       const issued = issueToken({ secret: purposeSecret(config2, purpose), purpose, ttlMs: ttl });
       const now = Date.now();
       db.run(

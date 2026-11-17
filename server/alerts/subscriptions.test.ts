@@ -320,6 +320,18 @@ describe('subscription lifecycle', () => {
     const { res: again, body } = await subscribeIn({ email: 'ahmad@example.com' })
     expect(again.status).toBe(202)
     expect(body.message).toMatch(/verification/i)
+
+    const pending = runtime.db.get<{ is_active: number; email_verified: number }>(
+      `SELECT is_active, email_verified FROM subscribers WHERE email='ahmad@example.com'`,
+    )
+    // Pending is active only so the verification flow can find it. Alert and
+    // digest fan-out require email_verified=1, so nothing resumes yet.
+    expect(pending).toMatchObject({ is_active: 1, email_verified: 0 })
+
+    // The unsubscribe token from the old consent lifecycle stays burned even
+    // though the record is pending again.
+    const oldLink = await post('/api/alerts/unsubscribe', { token })
+    expect(oldLink.status).toBe(403)
   })
 
   it('protects the admin stats endpoint behind the bearer token', async () => {
