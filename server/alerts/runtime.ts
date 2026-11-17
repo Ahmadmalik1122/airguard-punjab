@@ -91,7 +91,11 @@ export function createAlertsRuntime(options: CreateRuntimeOptions, log: (m: stri
 
   const schedulerState = { running: false, lastAttemptAt: null as number | null }
   // In-memory cache of RAW link tokens so multiple emails for the same
-  // subscriber reuse one expiring token instead of flooding the token table.
+  // subscriber reuse one expiring token instead of adding a row per email.
+  // Cached tokens are never invalidated by another send: every issued link is
+  // inserted alongside the previous ones (see issueLinkToken), because another
+  // serverless instance with a cold cache may mint its own token at any time
+  // and deleting the old row would silently kill links already in inboxes.
   const linkTokenCache = new Map<string, { raw: string; expiresAt: number }>()
   let timer: ReturnType<typeof setInterval> | null = null
   let runInFlight = false
@@ -189,11 +193,11 @@ export function createAlertsRuntime(options: CreateRuntimeOptions, log: (m: stri
       if (cached && cached.expiresAt > Date.now() + 60_000) return cached.raw
       const issued = issueToken({ secret: purposeSecret(config, purpose), purpose, ttlMs: ttl })
       const now = Date.now()
-      db.run(
-        `DELETE FROM security_tokens WHERE subscriber_id=? AND purpose=? AND used_at IS NULL`,
-        subscriberId,
-        purpose,
-      )
+      // Do NOT delete previously issued tokens here. Another instance (or a
+      // cold-started function) can issue its own token at any moment; deleting
+      // unused rows would make links in already-delivered email silently
+      // invalid. Each token expires on its own and housekeeping purges the
+      // expired rows, so the table stays bounded.
       db.run(
         `INSERT INTO security_tokens (id, subscriber_id, token_hash, purpose, expires_at, used_at, created_at)
          VALUES (?,?,?,?,?,NULL,?)`,

@@ -5801,11 +5801,6 @@ function createAlertsRuntime(options, log = () => {
       const issued = issueToken({ secret: purposeSecret(config2, purpose), purpose, ttlMs: ttl });
       const now = Date.now();
       db.run(
-        `DELETE FROM security_tokens WHERE subscriber_id=? AND purpose=? AND used_at IS NULL`,
-        subscriberId,
-        purpose
-      );
-      db.run(
         `INSERT INTO security_tokens (id, subscriber_id, token_hash, purpose, expires_at, used_at, created_at)
          VALUES (?,?,?,?,?,NULL,?)`,
         randomUUID7(),
