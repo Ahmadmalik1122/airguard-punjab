@@ -293,10 +293,20 @@ export function createMonitor(options: {
       return { ok: true, note: 'ok', newEvents, staleDivisions }
     },
 
-    /** Housekeeping — prune expired security tokens and resolved events older than 30 days. */
+    /**
+     * Housekeeping — prune expired security tokens and resolved events older than 30 days.
+     *
+     * Expired tokens are only pruned while sending is live. When
+     * `ALERT_EMAIL_SEND_PAUSED` is set the queue may still hold rendered emails
+     * whose links point at those tokens, so pruning them would invalidate a
+     * pending link. A paused (dry-run) scheduler must therefore leave the token
+     * table alone.
+     */
     housekeeping() {
       const cutoff = now() - 30 * 24 * 60 * 60_000
-      db.run(`DELETE FROM security_tokens WHERE expires_at < ?`, now())
+      if (!config.emailSendPaused) {
+        db.run(`DELETE FROM security_tokens WHERE expires_at < ?`, now())
+      }
       db.run(`DELETE FROM alert_events WHERE status='resolved' AND observed_at < ?`, cutoff)
     },
   }

@@ -308,28 +308,42 @@ Vercel functions freeze between requests, so `setInterval` cannot drive the
   surfaced in `/admin/alerts`.
 - The daily digest is skipped entirely while `ALERT_EMAIL_SEND_PAUSED` is set,
   so unpausing later cannot deliver a backlog of stale summaries.
+- While sending is paused, `housekeeping()` does **not** prune expired
+  `security_tokens`: the paused queue can still hold rendered emails whose links
+  point at those tokens, and a dry-run tick must never invalidate a pending
+  subscriber link. Token pruning resumes as soon as sending is live.
 
-#### Activation checklist (only after explicit approval)
+#### Stage A — scheduler dry run (no sending)
 
-1. Add the environment variables in Vercel → Project → Settings → Environment
-   Variables (Production), then redeploy:
-   - `CRON_SECRET=<48–64 hex chars>` (must be a valid header value)
-   - `ALERT_EMAIL_SEND_PAUSED=0` (releases the queue)
-   - `ALERT_DAILY_DIGEST_ENABLED=1` (only if the daily summary is wanted)
+This is the safe way to prove the scheduler works end to end before any email
+can leave the system.
+
+1. Add **only** `CRON_SECRET=<48–64 hex chars>` in Vercel → Project → Settings →
+   Environment Variables (Production), then redeploy. Keep
+   `ALERT_EMAIL_SEND_PAUSED=1` and `ALERT_DAILY_DIGEST_ENABLED=0`.
+2. Register the 15-minute tick with cron-job.org (free):
+   - URL: `https://<production-domain>/api/alerts/cron`
+   - Schedule: every 15 minutes
+   - Header: `x-cron-secret: <same CRON_SECRET value>`
+3. Confirm the first authenticated call answers `200` and that `cron_runs` in
+   `/admin/alerts` shows `success` rows. `job_locks` must be empty between runs.
+4. Confirm nothing was sent: queued rows keep `attempts = 0`, subscribers keep
+   `email_verified = 0`, and `security_tokens` is unchanged. Monitoring still
+   records `monitor_runs`/`alert_events`; fan-out skips unverified subscribers.
+
+#### Stage B — activate sending (separate approval)
+
+1. Set `ALERT_EMAIL_SEND_PAUSED=0` (releases the queue) and, only if wanted,
+   `ALERT_DAILY_DIGEST_ENABLED=1`; redeploy.
 2. Register the daily job. Vercel Cron on Hobby runs once per day, anywhere in
    the chosen hour:
    ```json
    { "crons": [{ "path": "/api/alerts/cron/daily", "schedule": "0 4 * * *" }] }
    ```
    (04:00 UTC = 09:00 PKT.)
-3. Register the 15-minute tick with cron-job.org (free):
-   - URL: `https://<production-domain>/api/alerts/cron`
-   - Schedule: every 15 minutes
-   - Header: `x-cron-secret: <same CRON_SECRET value>`
-4. Confirm in `/admin/alerts` that `cron_runs` shows recent `success` rows and
-   that the first `tick` returns `200`.
+3. Confirm the first live queue drain and the delivery webhook events.
 
-Do not add the `crons` array before step 1: without `CRON_SECRET` the endpoint
+Do not add the `crons` array before Stage B: without `CRON_SECRET` the endpoint
 returns `503` and nothing runs, which is the safe default.
 
 ### Long-running host

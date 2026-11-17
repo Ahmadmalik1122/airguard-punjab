@@ -164,4 +164,71 @@ describe('monitoring engine', () => {
     expect(result.newEvents[0].aqi_standard).toBe('us')
     expect(result.newEvents[0].data_source).toMatch(/CAMS/)
   })
+
+  /* ------------------------- housekeeping (tokens) ------------------------- */
+
+  function seedTokens(db: ReturnType<typeof openAlertsDatabase>) {
+    db.run(
+      `INSERT INTO subscribers
+         (id, full_name, email, email_verified, coverage_type, selected_division,
+          consent_accepted_at, created_at, updated_at)
+       VALUES ('sub-1','Test Subscriber','sub@example.com',0,'division','multan',?,?,?)`,
+      TEST_NOW,
+      TEST_NOW,
+      TEST_NOW,
+    )
+    db.run(
+      `INSERT INTO security_tokens (id, subscriber_id, token_hash, purpose, expires_at, created_at)
+       VALUES ('tok-expired','sub-1','hash-expired','verify',?,?),
+              ('tok-live','sub-1','hash-live','unsubscribe',?,?)`,
+      TEST_NOW - 3_600_000,
+      TEST_NOW - 25 * 3_600_000,
+      TEST_NOW + 3_600_000,
+      TEST_NOW,
+    )
+    db.run(
+      `INSERT INTO alert_events
+         (id, division_id, event_type, severity, aqi_value, aqi_standard, pollutant_readings,
+          primary_pollutant, data_source, observed_at, detected_at, event_fingerprint, status)
+       VALUES ('evt-old','lahore','threshold','warning',170,'us','{}','PM2.5','CAMS',?,?,'fp-old','resolved')`,
+      TEST_NOW - 40 * 86_400_000,
+      TEST_NOW - 40 * 86_400_000,
+    )
+  }
+
+  function tokenIds(db: ReturnType<typeof openAlertsDatabase>) {
+    return db
+      .all<{ id: string }>(`SELECT id FROM security_tokens ORDER BY id`)
+      .map((row) => row.id)
+  }
+
+  it('housekeeping prunes expired tokens and old resolved events while sending is live', () => {
+    const db = openAlertsDatabase(':memory:')
+    seedTokens(db)
+    const { monitor } = makeMonitor(
+      async () => makeScenarioDataset({}),
+      makeAlertsConfig({ emailSendPaused: false }),
+      db,
+    )
+
+    monitor.housekeeping()
+    expect(tokenIds(db)).toEqual(['tok-live'])
+    expect(db.get<{ n: number }>(`SELECT COUNT(*) AS n FROM alert_events WHERE id='evt-old'`)?.n).toBe(0)
+  })
+
+  it('housekeeping never prunes tokens while email sending is paused', () => {
+    const db = openAlertsDatabase(':memory:')
+    seedTokens(db)
+    const { monitor } = makeMonitor(
+      async () => makeScenarioDataset({}),
+      makeAlertsConfig({ emailSendPaused: true }),
+      db,
+    )
+
+    monitor.housekeeping()
+    // Both tokens survive: a paused queue may still hold emails that link to them.
+    expect(tokenIds(db)).toEqual(['tok-expired', 'tok-live'])
+    // Non-token housekeeping still runs.
+    expect(db.get<{ n: number }>(`SELECT COUNT(*) AS n FROM alert_events WHERE id='evt-old'`)?.n).toBe(0)
+  })
 })

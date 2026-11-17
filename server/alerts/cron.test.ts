@@ -7,12 +7,13 @@ import { createAlertsRuntime } from './runtime'
 import { openAlertsDatabase } from './db'
 import type { AlertsDatabase } from './db'
 import { createCronRunner } from './cron'
+import { createMonitor } from './monitor'
 import type { AlertsMonitor } from './monitor'
 import type { DigestEngine } from './digests'
 import type { AlertsEmailService, QueueStats } from './emailService'
 import type { DailyDigestEngine } from './dailyDigest'
 import type { AlertsConfig } from './config'
-import { makeAlertsConfig, TEST_NOW } from './testing'
+import { makeAlertsConfig, makeScenarioDataset, TEST_NOW } from './testing'
 
 /**
  * One-shot scheduler pass used by the external cron trigger on serverless
@@ -279,6 +280,133 @@ describe('cron trigger endpoint', () => {
 
     expect(db.get<{ n: number }>(`SELECT COUNT(*) AS n FROM cron_runs`)?.n).toBe(3)
     server.close()
+    db.close()
+  })
+})
+
+/* ------------------------- dry-run safety (Option 2) ------------------------- */
+
+describe('dry-run tick with sending paused', () => {
+  function seedProductionLikeState(db: AlertsDatabase) {
+    const now = TEST_NOW
+    for (const [id, email] of [
+      ['sub-1', 'first@example.com'],
+      ['sub-2', 'second@example.com'],
+    ] as const) {
+      db.run(
+        `INSERT INTO subscribers
+           (id, full_name, email, email_verified, verification_token_hash,
+            verification_expires_at, coverage_type, selected_division,
+            consent_accepted_at, created_at, updated_at)
+         VALUES (?,?,?,0,?,?,'division','multan',?,?,?)`,
+        id,
+        `Subscriber ${id}`,
+        email,
+        `hash-${id}`,
+        now - 52 * 3_600_000,
+        now,
+        now,
+        now,
+      )
+      // An expired verify token plus a live unsubscribe token, like the real
+      // queued welcomes whose verification links have already lapsed.
+      db.run(
+        `INSERT INTO security_tokens (id, subscriber_id, token_hash, purpose, expires_at, created_at)
+         VALUES (?,?,?,'verify',?,?)`,
+        `tok-verify-${id}`,
+        id,
+        `th-verify-${id}`,
+        now - 52 * 3_600_000,
+        now - 76 * 3_600_000,
+      )
+      db.run(
+        `INSERT INTO security_tokens (id, subscriber_id, token_hash, purpose, expires_at, created_at)
+         VALUES (?,?,?,'unsubscribe',?,?)`,
+        `tok-unsub-${id}`,
+        id,
+        `th-unsub-${id}`,
+        now + 644 * 3_600_000,
+        now - 76 * 3_600_000,
+      )
+      db.run(
+        `INSERT INTO email_notifications
+           (id, subscriber_id, notification_type, status, attempts, payload)
+         VALUES (?,?,'welcome','queued',0,'{}')`,
+        `mail-${id}`,
+        id,
+      )
+    }
+  }
+
+  function snapshot(db: AlertsDatabase) {
+    const count = (table: string) =>
+      db.get<{ n: number }>(`SELECT COUNT(*) AS n FROM ${table}`)?.n ?? -1
+    return {
+      subscribers: db.all<Record<string, unknown>>(
+        `SELECT id, email_verified, verification_token_hash, verification_expires_at, is_active
+         FROM subscribers ORDER BY id`,
+      ),
+      tokens: db.all<Record<string, unknown>>(
+        `SELECT id, purpose, expires_at, used_at FROM security_tokens ORDER BY id`,
+      ),
+      queue: db.all<Record<string, unknown>>(
+        `SELECT id, status, attempts, attempted_at, accepted_at
+         FROM email_notifications ORDER BY id`,
+      ),
+      cronRuns: count('cron_runs'),
+      locks: count('job_locks'),
+      alertEvents: count('alert_events'),
+    }
+  }
+
+  it('runs once, records the run, and changes nothing a subscriber can see', async () => {
+    const db = openAlertsDatabase(':memory:')
+    seedProductionLikeState(db)
+    const before = snapshot(db)
+
+    const config = makeAlertsConfig({
+      emailSendPaused: true,
+      dailyDigestEnabled: false,
+      provider: 'none',
+      emailApiKey: null,
+    })
+    const monitor = createMonitor({
+      db,
+      config,
+      // A real (offline) monitor run that would raise a Multan warning, proving
+      // that even a genuine alert produces no mail for unverified subscribers.
+      loadDataset: async () => makeScenarioDataset({ multan: [170, 170] }),
+      now: () => TEST_NOW,
+      log: () => {},
+    })
+    const runtime = createAlertsRuntime({
+      config,
+      log: () => {},
+      inject: { db, monitor, provider: null },
+    })
+
+    // Two overlapping triggers, as if cron-job.org retried while a run was slow.
+    const [a, b] = await Promise.all([runtime.cron.run('tick'), runtime.cron.run('tick')])
+    const ran = [a, b].find((r) => r.skipped === undefined)
+    const blocked = [a, b].find((r) => r.skipped === 'locked')
+
+    // Exactly one pass executes; the overlap is logged as skipped, not duplicated.
+    expect(ran).toBeDefined()
+    expect(blocked).toBeDefined()
+    expect(ran?.monitor?.newEvents).toBe(1)
+    expect(ran?.fanout).toEqual({ digests: 0, individual: 0, skipped: 0 })
+    expect(ran?.queue?.queued).toBe(2)
+
+    const after = snapshot(db)
+    // Monitoring ran and was recorded.
+    expect(after.alertEvents).toBe(before.alertEvents + 1)
+    expect(after.cronRuns).toBe(before.cronRuns + 2)
+    // The lock is released after both invocations.
+    expect(after.locks).toBe(0)
+    // Subscribers, tokens and queued mail are byte-for-byte unchanged.
+    expect(after.subscribers).toEqual(before.subscribers)
+    expect(after.tokens).toEqual(before.tokens)
+    expect(after.queue).toEqual(before.queue)
     db.close()
   })
 })
