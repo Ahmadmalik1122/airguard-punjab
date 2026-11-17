@@ -40,6 +40,7 @@ function makeRunner(
     digestEngine?: Partial<DigestEngine>
     emailService?: Partial<AlertsEmailService>
     dailyDigest?: Partial<DailyDigestEngine>
+    config?: Partial<AlertsConfig>
     clock?: { now: number }
   } = {},
 ) {
@@ -73,7 +74,7 @@ function makeRunner(
 
   const runner = createCronRunner({
     db,
-    config: makeAlertsConfig(),
+    config: makeAlertsConfig(overrides.config),
     monitor,
     digestEngine,
     emailService,
@@ -129,6 +130,30 @@ describe('cron runner', () => {
     expect(monitor.runOnce).not.toHaveBeenCalled()
     expect(emailService.processQueue).toHaveBeenCalledTimes(1)
     expect(lastRun(db)?.job).toBe('daily')
+    db.close()
+  })
+
+  it('logs a disabled daily digest as a successful no-op, not a failure', async () => {
+    const { runner, db } = makeRunner({
+      config: { dailyDigestEnabled: false },
+      dailyDigest: {
+        run: vi.fn(async () => ({
+          ok: false,
+          note: 'daily digest disabled',
+          day: '2026-10-31',
+          enqueued: 0,
+          skipped: 0,
+          duplicates: 0,
+          divisionsWithData: 0,
+        })),
+      },
+    })
+
+    const result = await runner.run('daily')
+    // The digest is off by design; the scheduler pass itself succeeded.
+    expect(result.ok).toBe(true)
+    expect(result.daily?.ok).toBe(false)
+    expect(lastRun(db)?.status).toBe('success')
     db.close()
   })
 

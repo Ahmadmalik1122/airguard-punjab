@@ -131,7 +131,9 @@ export function createCronRunner(options: {
           const daily = await options.dailyDigest.run()
           const queue = await options.emailService.processQueue({ limit: 100 })
           return finish({
-            ok: daily.ok,
+            // A disabled digest is an intentional no-op, not a failure: the run
+            // itself succeeded, so it must not show up as a red row in cron_runs.
+            ok: daily.ok || !options.config.dailyDigestEnabled,
             job,
             note: daily.note,
             daily: {
