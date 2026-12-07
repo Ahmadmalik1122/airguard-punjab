@@ -6,7 +6,7 @@ import express from "express";
 import { existsSync } from "node:fs";
 import path from "node:path";
 
-// src/data/cities.ts
+// ../shared/data/cities.ts
 var CITIES = [
   {
     id: "lahore",
@@ -90,7 +90,7 @@ var CITIES = [
   }
 ];
 
-// src/lib/aqi.ts
+// ../shared/lib/aqi.ts
 var AQI_BOUNDS = [
   [0, 50],
   [51, 100],
@@ -324,14 +324,14 @@ function dominantPollutant(r) {
   return { ...entries[0].meta, subAqi: entries[0].subAqi };
 }
 
-// src/services/errors.ts
+// ../shared/services/errors.ts
 function serviceError(code, message) {
   const err = new Error(message);
   err.code = code;
   return err;
 }
 
-// src/services/openMeteo.ts
+// ../shared/services/openMeteo.ts
 var ENDPOINT = "https://air-quality-api.open-meteo.com/v1/air-quality";
 var HOUR = 36e5;
 var HISTORY_HOURS = 720;

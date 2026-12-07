@@ -1,0 +1,30 @@
+{
+  "name": "@airguard/backend",
+  "version": "1.0.0",
+  "private": true,
+  "type": "module",
+  "scripts": {
+    "dev": "tsx watch server/index.ts",
+    "start": "tsx server/index.ts",
+    "server": "tsx server/index.ts",
+    "build": "node scripts/build-vercel-api.mjs",
+    "test": "vitest run",
+    "db:export": "node scripts/export-alerts-db.mjs",
+    "backup:verify": "node scripts/verify-backup.mjs",
+    "deploy:preflight": "node scripts/production-preflight.mjs",
+    "webhook:register": "node scripts/register-brevo-webhook.mjs"
+  },
+  "dependencies": {
+    "dotenv": "^18.0.9",
+    "express": "^5.3.0",
+    "libsql": "0.5.29",
+    "tsx": "^4.23.15"
+  },
+  "devDependencies": {
+    "@types/express": "^5.0.6",
+    "@types/node": "^24.0.0",
+    "esbuild": "^0.28.2",
+    "typescript": "~5.9.0",
+    "vitest": "^5.1.0"
+  }
+}

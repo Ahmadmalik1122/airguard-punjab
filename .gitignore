@@ -2,6 +2,8 @@
 node_modules
 dist
 coverage
+/api/
+*.tsbuildinfo
 
 # Local environment and secrets
 .env
